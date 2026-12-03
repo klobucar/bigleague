@@ -51,6 +51,7 @@ from bigleague.plots import (
     strike_zone,
 )
 from bigleague.savant import (
+    bat_tracking,
     batter_exit_velo,
     batter_expected_stats,
     batter_percentile_ranks,
@@ -65,6 +66,7 @@ from bigleague.savant import (
     sprint_speed,
     statcast,
     statcast_batter,
+    statcast_game,
     statcast_pitcher,
     statcast_season,
 )
@@ -108,6 +110,7 @@ __all__ = [
     "StatcastPitch",
     "abs",
     "aggregate_career",
+    "bat_tracking",
     "batter_exit_velo",
     "batter_expected_stats",
     "batter_percentile_ranks",
@@ -163,6 +166,7 @@ __all__ = [
     "standings",
     "statcast",
     "statcast_batter",
+    "statcast_game",
     "statcast_pitcher",
     "statcast_season",
     "strike_zone",

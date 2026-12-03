@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import operator
 import re
 from datetime import date, timedelta
 from io import BytesIO
@@ -256,6 +257,51 @@ async def statcast_season(
     return await statcast_batter(player_id, start, end)
 
 
+# A game is cached once its last pitch is at least this old. A same-day or
+# day-old game may still be in progress (or end after midnight UTC); waiting
+# two days keeps a partial game from being cached as the final record.
+_GAME_SETTLE_DAYS = 2
+
+
+async def statcast_game(game_pk: int) -> pl.DataFrame:
+    """Every pitch of one game, in the order thrown.
+
+    `game_pk` is MLB's game id, as returned in the `game_pk` field of
+    `schedule`, `live_scores` and Statcast frames. Rows are sorted by
+    `at_bat_number` then `pitch_number` (Savant returns them newest first).
+    An unknown game returns an empty frame with the full schema.
+
+    Finished games are cached like historical Statcast chunks; a game from
+    the last two days is always fetched fresh, since it may still be going.
+    The check looks at the latest `game_date` in the data, so a suspended
+    game that resumes more than two days later is served from the cached
+    first part until the cache is cleared.
+
+    Int-likes such as `numpy.int64` are accepted.
+    """
+    try:
+        pk = operator.index(game_pk) if not isinstance(game_pk, bool) else None
+    except TypeError:
+        pk = None
+    if pk is None or pk <= 0:
+        raise ValueError(f"game_pk must be a positive integer, got {game_pk!r}")
+    game_pk = pk
+    key = f"game_{game_pk}_{_SCHEMA_FINGERPRINT}"
+    cached = await asyncio.to_thread(cache.get, key)
+    if cached is not None:
+        return cached
+
+    resp = await savant_get(_STATCAST_CSV, {**_BASE_PARAMS, "game_pk": str(game_pk)})
+    df = await asyncio.to_thread(_parse_csv, resp.content)
+    if df.is_empty():
+        return df
+    df = df.sort(["at_bat_number", "pitch_number"])
+    last_day = df["game_date"].max()
+    if isinstance(last_day, date) and last_day <= date.today() - timedelta(days=_GAME_SETTLE_DAYS):
+        await asyncio.to_thread(cache.set, key, df)
+    return df
+
+
 # ---------------------------------------------------------------------------
 # Leaderboard endpoints (CSV one-shots, no chunking, no cache)
 # ---------------------------------------------------------------------------
@@ -478,3 +524,59 @@ async def pitcher_pitch_movement(year: int, min_p: int = 100) -> pl.DataFrame:
             "csv": "true",
         },
     )
+
+
+# Bat tracking started in the second half of 2023; earlier seasons come back
+# as a header-only CSV.
+_BAT_TRACKING_FIRST_YEAR = 2023
+
+# Savant's bat-tracking CSV quotes a few numeric columns ("78.76"); cast them
+# so every measure is a float regardless of how a season's file quotes it.
+_BAT_TRACKING_FLOAT_COLS = ("avg_bat_speed", "swing_length")
+
+
+async def bat_tracking(
+    year: int,
+    player_type: Literal["batter", "pitcher"] = "batter",
+    min_swings: int | Literal["q"] = "q",
+) -> pl.DataFrame:
+    """Savant's bat-tracking leaderboard: bat speed, swing length and more.
+
+    One row per player. Columns include `player_id` (MLBAM), `name`
+    ("Last, First"), `swings_competitive`, `avg_bat_speed` (mph),
+    `swing_length` (ft), `hard_swing_rate`, `squared_up_per_swing`,
+    `blast_per_swing`, `whiff_per_swing` and `batter_run_value`.
+
+    With `player_type="pitcher"` the same measures describe the swings a
+    pitcher allowed. `min_swings` is a minimum competitive-swing count, or
+    "q" (the default) for Savant's qualified threshold.
+
+    Bat tracking starts in 2023 (second half), so earlier years raise
+    ValueError rather than returning an empty frame.
+    """
+    if year < _BAT_TRACKING_FIRST_YEAR:
+        raise ValueError(
+            f"Bat tracking data starts in {_BAT_TRACKING_FIRST_YEAR}; got year={year}."
+        )
+    if player_type not in ("batter", "pitcher"):
+        raise ValueError(f"player_type must be 'batter' or 'pitcher', got {player_type!r}")
+    if min_swings != "q" and (
+        isinstance(min_swings, bool) or not isinstance(min_swings, int) or min_swings < 0
+    ):
+        raise ValueError(f"min_swings must be 'q' or a non-negative int, got {min_swings!r}")
+    df = await _csv_leaderboard(
+        "/leaderboard/bat-tracking",
+        {
+            "type": player_type,
+            "seasonStart": str(year),
+            "seasonEnd": str(year),
+            "minSwings": str(min_swings),
+            "csv": "true",
+        },
+    )
+    if df.is_empty():
+        return df
+    if "id" in df.columns:
+        df = df.rename({"id": "player_id"})
+    floats = [c for c in _BAT_TRACKING_FLOAT_COLS if c in df.columns]
+    return df.with_columns(pl.col(floats).cast(pl.Float64, strict=False))

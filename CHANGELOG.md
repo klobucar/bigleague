@@ -22,6 +22,11 @@ versions may break.
   `mlb.players_multi_season`) take `as_frame=True` to return a typed Polars
   DataFrame. `standings` is flattened to one row per team, with numeric `gb`
   and `pct`.
+- `bat_tracking(year, player_type="batter", min_swings="q")`: Savant's
+  bat-tracking leaderboard (bat speed, swing length, squared-up and blast
+  rates), 2023 on.
+- `statcast_game(game_pk)`: every pitch of one game, in the order thrown.
+  Finished games are cached.
 
 ### Changed
 
