@@ -25,6 +25,9 @@ def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
         await _real_sleep(0)
 
     monkeypatch.setattr(http.asyncio, "sleep", _fake_sleep)
+    # Pin the jitter so the exponential schedule is exact.
+    monkeypatch.setattr(http, "_jitter_factor", lambda: 1.0)
+    monkeypatch.setattr(http, "_retry_after_spread", lambda: 0.0)
     return delays
 
 
@@ -139,3 +142,98 @@ async def test_close_client_is_idempotent() -> None:
     await http.close_client()
     await http.close_client()
     assert http._client is None
+
+
+@respx.mock
+async def test_savant_get_honors_retry_after_seconds(sleeps: list[float]) -> None:
+    respx.get(_SAVANT_URL).mock(
+        side_effect=[
+            httpx.Response(429, headers={"Retry-After": "7"}),
+            httpx.Response(200, text="ok"),
+        ]
+    )
+    resp = await http.savant_get(_SAVANT_URL, {})
+    assert resp.text == "ok"
+    assert sleeps == [7.0]
+
+
+@respx.mock
+async def test_retry_after_http_date_is_converted_to_seconds(sleeps: list[float]) -> None:
+    from datetime import UTC, datetime, timedelta
+    from email.utils import format_datetime
+
+    when = format_datetime(datetime.now(UTC) + timedelta(seconds=30), usegmt=True)
+    respx.get(_SAVANT_URL).mock(
+        side_effect=[
+            httpx.Response(503, headers={"Retry-After": when}),
+            httpx.Response(200, text="ok"),
+        ]
+    )
+    await http.savant_get(_SAVANT_URL, {})
+    assert len(sleeps) == 1
+    assert 25.0 < sleeps[0] <= 30.0
+
+
+@respx.mock
+async def test_retry_after_is_capped(sleeps: list[float]) -> None:
+    respx.get(_SAVANT_URL).mock(
+        side_effect=[
+            httpx.Response(429, headers={"Retry-After": "3600"}),
+            httpx.Response(200, text="ok"),
+        ]
+    )
+    await http.savant_get(_SAVANT_URL, {})
+    assert sleeps == [http.MAX_RETRY_AFTER]
+
+
+@pytest.mark.parametrize("header", ["soon", "-5", "nan"])
+@respx.mock
+async def test_unusable_retry_after_falls_back_to_backoff(sleeps: list[float], header: str) -> None:
+    respx.get(_SAVANT_URL).mock(
+        side_effect=[
+            httpx.Response(429, headers={"Retry-After": header}),
+            httpx.Response(200, text="ok"),
+        ]
+    )
+    await http.savant_get(_SAVANT_URL, {})
+    assert sleeps == [0.75]
+
+
+@respx.mock
+async def test_zero_retry_after_is_floored(sleeps: list[float]) -> None:
+    respx.get(_SAVANT_URL).mock(
+        side_effect=[
+            httpx.Response(429, headers={"Retry-After": "0"}),
+            httpx.Response(200, text="ok"),
+        ]
+    )
+    await http.savant_get(_SAVANT_URL, {})
+    assert sleeps == [http._SAVANT_BASE_DELAY * 0.5]
+
+
+def test_retry_after_gets_spread_but_never_shortened() -> None:
+    resp = httpx.Response(429, headers={"Retry-After": "8"})
+    delays = {http._backoff(0, 0.75, resp) for _ in range(200)}
+    assert all(8.0 <= d < 10.0 for d in delays)
+    assert len(delays) > 1
+
+
+def test_spread_retry_after_stays_capped() -> None:
+    resp = httpx.Response(429, headers={"Retry-After": "3600"})
+    assert all(http._backoff(0, 0.75, resp) == http.MAX_RETRY_AFTER for _ in range(50))
+
+
+def test_jitter_spreads_backoff_between_half_and_one_and_a_half() -> None:
+    delays = {http._backoff(1, 1.0) for _ in range(200)}
+    assert all(1.0 <= d < 3.0 for d in delays)
+    assert len(delays) > 1  # not a fixed schedule
+
+
+@respx.mock
+async def test_mlb_get_retries_429(sleeps: list[float]) -> None:
+    route = respx.get(_MLB_URL).mock(
+        side_effect=[httpx.Response(429), httpx.Response(200, json={"teams": []})]
+    )
+    assert await http.mlb_get("/teams") == {"teams": []}
+    assert route.call_count == 2
+    assert sleeps == [0.5]

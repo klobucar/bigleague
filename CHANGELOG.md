@@ -17,6 +17,12 @@ versions may break.
 
 ### Changed
 
+- **Retries back off with jitter and honor `Retry-After`.** Savant and MLB
+  Stats API retries used a fixed schedule, so throttled concurrent chunks
+  retried in lockstep. Backoff is now randomized between 0.5x and 1.5x, and a
+  429 or 5xx with a `Retry-After` header waits at least as long as asked, plus
+  up to 25% spread (capped at 60 seconds). The MLB Stats API now retries 429s
+  too.
 - **FanGraphs requests are capped at 3 in flight at once,** and the rest
   queue. A career lookup used to fire one request per season with no limit.
 - `fangraphs.player_stats` fetches the pitcher and batter boards
