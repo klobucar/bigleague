@@ -430,3 +430,90 @@ def test_parse_expected_stats_formats_and_tolerates_strings() -> None:
 def test_parse_expected_stats_missing_player_raises() -> None:
     with pytest.raises(ValueError, match="expected-stats"):
         stats.parse_expected_stats(pl.DataFrame({"player_id": [1]}), 2)
+
+
+# --- zone metrics / pitch outcomes ---------------------------------------------
+
+
+def _zone_metric_df() -> pl.DataFrame:
+    return pl.DataFrame(
+        {
+            "zone": [5, 5, 5, 5, 1, 11, None],
+            "events": ["single", None, None, "strikeout", "home_run", "single", "single"],
+            "description": [
+                "hit_into_play",
+                "swinging_strike",
+                "foul_tip",
+                "called_strike",
+                "hit_into_play",
+                "hit_into_play",
+                "ball",
+            ],
+            "woba_value": [0.9, None, None, 0.0, 2.0, 0.9, None],
+            "woba_denom": [1.0, None, None, 1.0, 1.0, 1.0, None],
+            "estimated_woba_using_speedangle": [0.5, None, None, None, 1.5, 0.9, None],
+        }
+    )
+
+
+def test_zone_summary_avg_matches_hot_zones_grid() -> None:
+    df = _zone_metric_df()
+    summary = stats.zone_summary(df, "avg")
+    assert summary[5] == (0.5, 2)
+    assert summary[1] == (1.0, 1)
+    assert summary[9] == (0.0, 0)
+    assert {z: v for z, (v, _n) in summary.items()} == stats.hot_zones_grid(df)
+
+
+def test_zone_summary_rate_metrics() -> None:
+    df = _zone_metric_df()
+    assert stats.zone_summary(df, "woba")[5] == (pytest.approx(0.45), 2)
+    # xwOBA: the estimate on the ball in play, the actual value on the K.
+    assert stats.zone_summary(df, "xwoba")[5] == (pytest.approx(0.25), 2)
+    # Swings: in play, whiff, foul tip (3 of 4 pitches); one whiff of three.
+    assert stats.zone_summary(df, "swing")[5] == (pytest.approx(0.75), 4)
+    assert stats.zone_summary(df, "whiff")[5] == (pytest.approx(1 / 3), 3)
+
+
+def test_zone_summary_rejects_unknown_metric_and_missing_columns() -> None:
+    with pytest.raises(ValueError, match="Unknown zone metric"):
+        stats.zone_summary(_zone_metric_df(), "ops")  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ValueError, match="needs columns"):
+        stats.zone_summary(pl.DataFrame({"zone": [5], "events": ["single"]}), "xwoba")
+
+
+def test_pitch_outcome_expr_buckets_descriptions() -> None:
+    df = pl.DataFrame(
+        {
+            "description": [
+                "ball",
+                "blocked_ball",
+                "called_strike",
+                "swinging_strike_blocked",
+                "foul_tip",
+                "hit_into_play",
+                "hit_by_pitch",
+                "something_new",
+                None,
+            ]
+        }
+    )
+    out = df.select(stats.pitch_outcome_expr())["description"].to_list()
+    assert out == [
+        "Ball",
+        "Ball",
+        "Called strike",
+        "Whiff",
+        "Foul",
+        "In play",
+        "HBP",
+        "Other",
+        "Other",
+    ]
+
+
+def test_pitch_outcome_expr_handles_all_null_description() -> None:
+    df = pl.DataFrame({"description": [None, None]})
+    assert df.schema["description"] == pl.Null
+    out = df.select(stats.pitch_outcome_expr())["description"].to_list()
+    assert out == ["Other", "Other"]
