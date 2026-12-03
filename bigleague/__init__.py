@@ -46,6 +46,7 @@ from bigleague.plots import (
     batter_zone,
     hot_zones,
     matchup_zone,
+    movement_chart,
     spray_chart,
     stadium_outline,
     strike_zone,
@@ -91,7 +92,9 @@ from bigleague.stats import (
     parse_expected_stats,
     parse_percentile_ranks,
     parse_pitch_arsenal,
+    pitch_outcome_expr,
     season_range,
+    zone_summary,
 )
 
 __all__ = [
@@ -131,12 +134,14 @@ __all__ = [
     "matchup_stats",
     "matchup_zone",
     "mlb_years",
+    "movement_chart",
     "next_game",
     "normalize_stadium",
     "parse_exit_velo",
     "parse_expected_stats",
     "parse_percentile_ranks",
     "parse_pitch_arsenal",
+    "pitch_outcome_expr",
     "pitcher_exit_velo",
     "pitcher_expected_stats",
     "pitcher_percentile_ranks",
@@ -170,4 +175,5 @@ __all__ = [
     "team_pitching",
     "top_leaderboard",
     "transactions",
+    "zone_summary",
 ]

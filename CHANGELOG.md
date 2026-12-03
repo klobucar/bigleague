@@ -17,6 +17,20 @@ versions may break.
 
 ### Added
 
+- `movement_chart(df)`: horizontal vs. induced vertical break by pitch type,
+  with each type's average, count and velocity.
+- `strike_zone(df, colorby="outcome")` colors pitches by result (ball, called
+  strike, whiff, foul, in play, HBP). Other `colorby` columns get distinct
+  colors instead of all gray.
+- `hot_zones(df, metric=...)`: `"avg"` (default), `"woba"`, `"xwoba"`,
+  `"swing"` or `"whiff"`. Zones with no sample are drawn gray with a dash
+  instead of `.000`. The numbers come from the new `stats.zone_summary`, which
+  returns each zone's value and sample size.
+- Every plot takes `fmt="png" | "svg" | "pdf"`, `dpi=`, and `ax=` to draw onto
+  an existing matplotlib Axes (which is then returned instead of bytes).
+  `title` is now optional everywhere.
+- `stats.pitch_outcome_expr()`, plus `SWING_DESCRIPTIONS`,
+  `WHIFF_DESCRIPTIONS` and `PITCH_OUTCOMES` for classifying pitches.
 - MLB Stats API functions (`schedule`, `standings`, `roster`, `injuries`,
   `transactions`, `live_scores`, `recent_results`, `mlb.players`,
   `mlb.players_multi_season`) take `as_frame=True` to return a typed Polars
@@ -46,6 +60,11 @@ versions may break.
   league chunk, measured on a synthetic 25,000-row, 118-column chunk), and
   parse in a worker thread so they overlap with other chunks' downloads.
 - `mlb.players_multi_season` fetches its seasons concurrently.
+
+### Deprecated
+
+- `batter_zone` and `matchup_zone`: they were identical to `strike_zone` and
+  now warn. Use `strike_zone`.
 
 ## [0.2.0] — 2026-11-22
 

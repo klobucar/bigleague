@@ -10,7 +10,8 @@
 
 Fetch Statcast pitches, Baseball Savant leaderboards, FanGraphs stats, and MLB
 schedules and rosters from Python. Requests use `asyncio`, tabular results use
-[Polars](https://pola.rs), and plots are returned as PNG bytes.
+[Polars](https://pola.rs), and plots are returned as PNG, SVG or PDF bytes,
+or drawn onto your own matplotlib axes.
 
 ## Quick start
 
@@ -48,6 +49,31 @@ The strike-zone plot covers April 2025. The hot zones and spray chart use
 Ohtani's season data. Passing `stadium_key="dodgers"` to `spray_chart` selects
 batted balls at Dodger Stadium and draws that park's real outline, so each of
 the 30 parks has its own shape.
+
+`movement_chart` plots each pitch's horizontal and induced vertical break
+from a Statcast frame, with each pitch type's average, count and velocity.
+`strike_zone(df, colorby="outcome")` colors pitches by what happened (ball,
+called strike, whiff, foul, in play), and any other column name colors by that
+column. `hot_zones(df, metric=...)` takes `"avg"` (the default), `"woba"`,
+`"xwoba"`, `"swing"` or `"whiff"`; zones with no sample are drawn gray.
+
+Every plot returns PNG bytes by default. Pass `fmt="svg"` or `fmt="pdf"` for
+vector output and `dpi=` for raster resolution. Pass `ax=` to draw onto an
+existing matplotlib Axes instead; the function then returns that Axes, so
+several plots can share one figure:
+
+```python
+from matplotlib.figure import Figure
+
+fig = Figure(figsize=(16, 8))
+left, right = fig.subplots(1, 2)
+bl.strike_zone(pitches, "Pitches seen", colorby="outcome", ax=left)
+bl.hot_zones(pitches, "xwOBA by zone", metric="xwoba", ax=right)
+fig.savefig("ohtani.png", bbox_inches="tight")
+```
+
+`batter_zone` and `matchup_zone` are deprecated: they were the same plot as
+`strike_zone`.
 
 ## Fetching data
 

@@ -37,6 +37,52 @@ AB_EVENTS: frozenset[str] = frozenset(
 
 HIT_EVENTS: frozenset[str] = frozenset({"single", "double", "triple", "home_run"})
 
+# Statcast `description` values, grouped by what the batter did.
+WHIFF_DESCRIPTIONS: frozenset[str] = frozenset(
+    {"swinging_strike", "swinging_strike_blocked", "missed_bunt"}
+)
+# A foul tip is a swing with contact, so it counts as a swing but not a whiff.
+SWING_DESCRIPTIONS: frozenset[str] = WHIFF_DESCRIPTIONS | frozenset(
+    {
+        "foul",
+        "foul_tip",
+        "foul_bunt",
+        "bunt_foul_tip",
+        "foul_pitchout",
+        "hit_into_play",
+        "hit_into_play_no_out",
+        "hit_into_play_score",
+    }
+)
+
+# Display buckets for `pitch_outcome_expr`, in legend order.
+PITCH_OUTCOMES: tuple[str, ...] = ("Ball", "Called strike", "Whiff", "Foul", "In play", "HBP")
+_OUTCOME_DESCRIPTIONS: dict[str, frozenset[str]] = {
+    "Ball": frozenset({"ball", "blocked_ball", "automatic_ball", "intent_ball", "pitchout"}),
+    "Called strike": frozenset({"called_strike", "automatic_strike"}),
+    "Whiff": WHIFF_DESCRIPTIONS,
+    "Foul": frozenset({"foul", "foul_tip", "foul_bunt", "bunt_foul_tip", "foul_pitchout"}),
+    "In play": frozenset({"hit_into_play", "hit_into_play_no_out", "hit_into_play_score"}),
+    "HBP": frozenset({"hit_by_pitch"}),
+}
+
+
+def pitch_outcome_expr() -> pl.Expr:
+    """Polars expression bucketing each pitch's `description` into an outcome.
+
+    Buckets are `PITCH_OUTCOMES` ("Ball", "Called strike", "Whiff", "Foul",
+    "In play", "HBP"); anything else, including a null description, is
+    "Other".
+    """
+    mapping = {desc: label for label, descs in _OUTCOME_DESCRIPTIONS.items() for desc in descs}
+    return (
+        pl.col("description")
+        # An all-null column is dtype Null, which replace_strict can't map from.
+        .cast(pl.String)
+        .replace_strict(mapping, default="Other", return_dtype=pl.String)
+        .fill_null("Other")
+    )
+
 
 def season_range(year: int) -> tuple[date, date]:
     """Return (Mar 1, Nov 30) of the given year — full MLB regular season."""
@@ -174,6 +220,83 @@ def hot_zones_grid(df: pl.DataFrame) -> dict[int, float]:
     Always returns exactly keys 1..9; zones with zero ABs return 0.0.
     """
     return {z: (h / ab) if ab > 0 else 0.0 for z, (ab, h) in _zone_ab_hits(df).items()}
+
+
+ZoneMetric = Literal["avg", "woba", "xwoba", "swing", "whiff"]
+
+ZONE_METRICS: tuple[str, ...] = ("avg", "woba", "xwoba", "swing", "whiff")
+
+
+def _zone_metric_exprs(metric: str) -> tuple[pl.Expr, pl.Expr, list[str]]:
+    """(numerator, denominator, needed columns) for one zone metric."""
+    if metric == "avg":
+        return (
+            pl.col("events").is_in(HIT_EVENTS).sum(),
+            pl.col("events").is_in(AB_EVENTS).sum(),
+            ["events"],
+        )
+    if metric == "woba":
+        return (
+            pl.col("woba_value").fill_null(0.0).sum(),
+            pl.col("woba_denom").fill_null(0.0).sum(),
+            ["woba_value", "woba_denom"],
+        )
+    if metric == "xwoba":
+        # Savant's xwOBA: the speed/angle estimate on balls in play, and the
+        # actual wOBA value on plate appearances without one (K, BB, HBP).
+        value = (
+            pl.when(pl.col("estimated_woba_using_speedangle").is_not_null())
+            .then(pl.col("estimated_woba_using_speedangle"))
+            .otherwise(pl.col("woba_value").fill_null(0.0))
+        )
+        denom = pl.col("woba_denom").fill_null(0.0)
+        return (
+            (value * denom).sum(),
+            denom.sum(),
+            ["estimated_woba_using_speedangle", "woba_value", "woba_denom"],
+        )
+    if metric == "swing":
+        return (
+            pl.col("description").is_in(SWING_DESCRIPTIONS).sum(),
+            pl.len(),
+            ["description"],
+        )
+    if metric == "whiff":
+        return (
+            pl.col("description").is_in(WHIFF_DESCRIPTIONS).sum(),
+            pl.col("description").is_in(SWING_DESCRIPTIONS).sum(),
+            ["description"],
+        )
+    raise ValueError(f"Unknown zone metric {metric!r}; expected one of {', '.join(ZONE_METRICS)}.")
+
+
+def zone_summary(df: pl.DataFrame, metric: ZoneMetric = "avg") -> dict[int, tuple[float, int]]:
+    """Per-zone `(value, sample size)` for Statcast zones 1-9.
+
+    Metrics, and the sample each is a rate over:
+
+    - "avg": batting average (hits / at-bats)
+    - "woba": wOBA (woba_value / woba_denom over plate appearances)
+    - "xwoba": expected wOBA (plate appearances)
+    - "swing": swing rate (swings / pitches)
+    - "whiff": whiff rate (swinging strikes / swings; a foul tip is contact)
+
+    Always returns keys 1..9. A zone with an empty sample is `(0.0, 0)`;
+    check the sample size before reading its value. The sample size is a
+    count (at-bats, plate appearances, pitches or swings).
+    """
+    num, den, cols = _zone_metric_exprs(metric)
+    missing = [c for c in ("zone", *cols) if c not in df.columns]
+    if missing:
+        raise ValueError(f"zone metric {metric!r} needs columns {missing}")
+    needed = df.select(["zone", *cols]).drop_nulls("zone")
+    needed = needed.filter(pl.col("zone").is_between(1, 9))
+    agg = needed.group_by("zone").agg(num.alias("num"), den.alias("den"))
+    result: dict[int, tuple[float, int]] = dict.fromkeys(range(1, 10), (0.0, 0))
+    for zone, n, d in agg.iter_rows():
+        d = float(d or 0.0)
+        result[int(zone)] = ((float(n or 0.0) / d) if d > 0 else 0.0, round(d))
+    return result
 
 
 def hot_zones_ab_counts(df: pl.DataFrame) -> dict[int, int]:
