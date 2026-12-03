@@ -41,7 +41,13 @@ from bigleague.mlb import (
     transactions,
 )
 from bigleague.models import StatcastPitch
-from bigleague.players import lookup, mlb_years, resolve_id, reverse_lookup
+from bigleague.players import (
+    AmbiguousPlayerError,
+    lookup,
+    mlb_years,
+    resolve_id,
+    reverse_lookup,
+)
 from bigleague.plots import (
     batter_zone,
     hot_zones,
@@ -103,6 +109,7 @@ __all__ = [
     "STADIUM_TO_TEAM_CODE",
     "STATCAST_SCHEMA",
     "TEAM_IDS",
+    "AmbiguousPlayerError",
     "FangraphsBlockedError",
     "StatcastCache",
     "StatcastPitch",

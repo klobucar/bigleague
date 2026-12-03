@@ -62,8 +62,22 @@ if ohtani is not None:
 yankees = await bl.statcast(date(2025, 4, 1), date(2025, 4, 7), team="NYY")
 ```
 
-`resolve_id` looks up an MLBAM ID in the Chadwick Bureau register. Use
-`lookup("Ohtani", "Shohei")` for the register rows. The register is loaded once
+`resolve_id` looks up an MLBAM ID in the Chadwick Bureau register, ignoring
+case and accents ("Acuna" finds "Acuña"). Use
+`lookup("Ohtani", "Shohei")` for the register rows. When several people share
+a name, players with MLB games win over minor leaguers. If that still leaves
+more than one, such as the two big leaguers named Will Smith, `resolve_id`
+raises `AmbiguousPlayerError` listing the candidates instead of guessing. Pass
+`year=` to keep only players active that season (it only breaks ties; a name
+that matches one player resolves whatever the year):
+
+```python
+pitcher = await bl.resolve_id("Will", "Smith", year=2015)  # 519293
+```
+
+The FanGraphs name lookups (`player_stats`, `career_stats`) raise the same
+error when two players on a board share the name, and take `player_id=`
+(MLBAM) to match on the id instead. The register is loaded once
 per process, pruned to the roughly 128,000 people who have an id or MLB years
 (about 6 MB), and shared by `resolve_id`, `lookup`, `reverse_lookup` and
 `mlb_years`.

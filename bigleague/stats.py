@@ -385,19 +385,26 @@ def aggregate_career(
     last: str,
     years: list[int],
     player_type: Literal["pitcher", "batter"],
+    *,
+    match_name: bool = True,
 ) -> dict[str, str | dict[str, str]]:
     """Combine per-year FanGraphs frames into a career summary dict.
 
     IP-weighted averages for pitcher rate stats; PA-weighted for batter
     rate stats; sums for counting stats. Frames must already be filtered
-    to the target player and tagged with a `_year` column.
+    to the target player and tagged with a `_year` column. With
+    `match_name=False` the rows are not re-filtered on the name (for frames
+    already matched by MLBAM id, whose FanGraphs name may be spelled
+    differently, e.g. with a "Jr.").
     """
     if not frames:
         raise ValueError(f"No FanGraphs data for {first} {last} in {years[0]}-{years[-1]}.")
 
     combined = pl.concat(frames, how="vertical_relaxed")
-    target = f"{first.lower()} {last.lower()}"
-    rows = combined.filter(pl.col("Name").str.to_lowercase() == target)
+    rows = combined
+    if match_name:
+        target = f"{first.lower()} {last.lower()}"
+        rows = combined.filter(pl.col("Name").str.to_lowercase() == target)
     if rows.is_empty():
         raise ValueError(f"No FanGraphs data for {first} {last} in {years[0]}-{years[-1]}.")
 
