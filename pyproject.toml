@@ -52,7 +52,7 @@ classifiers = [
 ]
 dependencies = [
     "polars>=0.20",
-    "httpx>=0.27",
+    "httpx[http2]>=0.27",
     "curl_cffi>=0.7",
     "matplotlib>=3.8",
     "numpy>=1.26",
@@ -68,7 +68,7 @@ Changelog = "https://github.com/klobucar/bigleague/blob/main/CHANGELOG.md"
 # Optional runtime accelerator: gates negative cache lookups behind a
 # bloom filter. The library degrades gracefully without it (see cache.py).
 # Distribution name is `bouquet-bloom`; the import name is `bouquet`.
-bloom = ["bouquet-bloom>=0.2.0"]
+bloom = ["bouquet-bloom>=0.3.0"]
 # `dev` deliberately omits bouquet — it's an optional accelerator, not a
 # dev requirement, and the suite skips bloom-only tests when it's absent.
 # To exercise the bloom path locally: `uv sync --extra dev --extra bloom`.
@@ -95,10 +95,10 @@ package = false
 # Supply-chain defense: only install package versions published at least
 # 1 week ago so freshly-uploaded malicious releases have time to be caught.
 exclude-newer = "1 week"
-# Reviewed exception for our own package: bouquet-bloom 0.2.0 was published
-# 2026-11-22, inside the cooldown window. Remove this line once it is a week
-# old (after 2026-11-29); the global cooldown then covers it.
-exclude-newer-package = { bouquet-bloom = "2026-11-23T00:00:00Z" }
+# Reviewed exception for our own package: bouquet-bloom 0.3.0 was published
+# 2026-12-03, inside the cooldown window. Remove this line once it is a week
+# old (after 2026-12-10); the global cooldown then covers it.
+exclude-newer-package = { bouquet-bloom = "2026-12-04T00:00:00Z" }
 
 # ── ruff ───────────────────────────────────────────────────────────────────────
 [tool.ruff]

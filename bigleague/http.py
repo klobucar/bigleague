@@ -70,6 +70,11 @@ async def get_client() -> httpx.AsyncClient:
                 asyncio.run_coroutine_threadsafe(old.aclose(), old_loop)
     if _client is None:
         _client = httpx.AsyncClient(
+            # Savant, the MLB Stats API and GitHub raw (the Chadwick register)
+            # all speak HTTP/2, so concurrent chunk fetches multiplex over one
+            # connection per host instead of opening one each. Needs `h2`
+            # (the httpx[http2] extra); servers without it fall back to 1.1.
+            http2=True,
             timeout=30.0,
             headers={"User-Agent": _BROWSER_UA},
         )
