@@ -6,6 +6,8 @@ versions may break.
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-03
+
 ### Fixed
 
 - **Breaking: name lookups silently picked one of several players with the
