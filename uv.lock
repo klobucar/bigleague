@@ -7,7 +7,7 @@ exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for 
 exclude-newer-span = "P1W"
 
 [options.exclude-newer-package]
-bouquet-bloom = "2026-11-23T00:00:00Z"
+bouquet-bloom = "2026-12-04T00:00:00Z"
 
 [[package]]
 name = "anyio"
@@ -50,7 +50,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "bouquet-bloom", marker = "extra == 'bloom'", specifier = ">=0.2.0" },
+    { name = "bouquet-bloom", marker = "extra == 'bloom'", specifier = ">=0.3.0" },
     { name = "curl-cffi", specifier = ">=0.7" },
     { name = "httpx", extras = ["http2"], specifier = ">=0.27" },
     { name = "matplotlib", specifier = ">=3.8" },
@@ -68,15 +68,15 @@ provides-extras = ["bloom", "dev"]
 
 [[package]]
 name = "bouquet-bloom"
-version = "0.2.0"
+version = "0.3.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/0f/6b/86dce4eb2cde735b7aad65d0bac3fb9b92675ec0816caa4af2a65bfc9e95/bouquet_bloom-0.2.0.tar.gz", hash = "sha256:eba2284810e96f8f1e2e32d4df43c3453881e9be6a6a04c197e5d487cab758f3", size = 82584, upload-time = "2026-11-22T18:26:37.789Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/02/e4/f0a52f868588d62c15946dbe97ff9e0354baf6c6d2f68094b8dac4027443/bouquet_bloom-0.3.0.tar.gz", hash = "sha256:c3bf98eb182f3c24d5cb3bad5f3e109da37dcb807d98fb0d93f38687b77069ed", size = 109624, upload-time = "2026-12-03T07:50:17.652Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6c/c2/c64954e204ad705887d8917e1416ae8bd02fcb31454ea61bdd15cdde5f08/bouquet_bloom-0.2.0-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:141b483407f511c4e8168ec207740cca063f1b4d9437bd194a4bf7afa43091a5", size = 252134, upload-time = "2026-11-22T18:26:32.344Z" },
-    { url = "https://files.pythonhosted.org/packages/51/20/0e31ef5c219569b32538a3488a48c0eb9e1f88d18b418137efb97b982e09/bouquet_bloom-0.2.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:150f9ca8fa074ef5b1d1e93afa5db753face0677107afda6f300cc602dd57596", size = 248868, upload-time = "2026-11-22T18:26:33.474Z" },
-    { url = "https://files.pythonhosted.org/packages/34/b4/0b1a878f460bc4cafd7bf843c0579a33f5e88aa0558932731227cde47506/bouquet_bloom-0.2.0-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:63687fd7a36b1b5c1af5ab29221aa637a29f3bc3d377cac6824a81021eb1a5d9", size = 263223, upload-time = "2026-11-22T18:26:34.607Z" },
-    { url = "https://files.pythonhosted.org/packages/ea/84/bde35da3bf0acd741051f26baa92625ab02281bb9d5c3f46db8c7ce6c012/bouquet_bloom-0.2.0-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:b2560012d87a0c7f2d5ef9ace5513c515af3d865023885e0c9bbc6fe356c657d", size = 267982, upload-time = "2026-11-22T18:26:35.713Z" },
-    { url = "https://files.pythonhosted.org/packages/97/d5/01664bf884af37a3a17f50674d4ee957f9cff67f0ad927408d535c81a0ff/bouquet_bloom-0.2.0-cp311-abi3-win_amd64.whl", hash = "sha256:7415f62a9f2b4219884408237ce5c236a8fe579417ba0b49f7b279be2e899101", size = 184538, upload-time = "2026-11-22T18:26:36.772Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/58/748bafe27012f7150597689f0a2497b1a60d2fd0eca1e3b1b16495633da7/bouquet_bloom-0.3.0-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:8240f0f6dd4d91fcca5c145e875be4b7a16596357235d8915fa02f86b0299c64", size = 260397, upload-time = "2026-12-03T07:50:10.118Z" },
+    { url = "https://files.pythonhosted.org/packages/19/cd/bedae99d69ee05a12b9ac9e8872e97942591c4b4578f29ed5ccfb4227267/bouquet_bloom-0.3.0-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:ed7206f9b0085e4133460c8d42410c63c4da6c70d1e4e7e74e43a12ca146fa6d", size = 254215, upload-time = "2026-12-03T07:50:11.678Z" },
+    { url = "https://files.pythonhosted.org/packages/16/ba/b6eb490332ac72853e763f2a3353811641224b541d798d3db9969441d2a2/bouquet_bloom-0.3.0-cp312-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:21483d116779eccae9aae19b4e48176346c07f260546a34f898027754b25ac11", size = 268578, upload-time = "2026-12-03T07:50:13.669Z" },
+    { url = "https://files.pythonhosted.org/packages/01/bf/db73784a733373a4f31f9d05db72c7d319f10271487815db64dac62cc1ed/bouquet_bloom-0.3.0-cp312-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:24b829910622ffed2f15dd2c62e5ef232480d16037dc7b6dbd40fbc4784a34bb", size = 274938, upload-time = "2026-12-03T07:50:15.138Z" },
+    { url = "https://files.pythonhosted.org/packages/da/49/d537285ba6d21d80d4e99c4486a4eb5a716b4498176b0e336ca035fad6d9/bouquet_bloom-0.3.0-cp312-abi3-win_amd64.whl", hash = "sha256:82a713ec592bc97fec2ca358652cb7b98d39f8e14a1c5a2d4cdf1bcb7a59bbc2", size = 190190, upload-time = "2026-12-03T07:50:16.426Z" },
 ]
 
 [[package]]
