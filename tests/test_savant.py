@@ -619,3 +619,125 @@ def test_parse_csv_applies_schema_dtypes_without_date_sniffing() -> None:
     assert df["game_date"].to_list() == [date(2024, 4, 1)] * 2
     mismatched = {c: (df.schema[c], t) for c, t in STATCAST_SCHEMA.items() if df.schema[c] != t}
     assert mismatched == {}
+
+
+# --- statcast_game ---------------------------------------------------------------
+
+
+def _game_csv(game_date: str) -> bytes:
+    """Three pitches of one game, newest first (as Savant returns them)."""
+    header = ",".join(STATCAST_SCHEMA.keys())
+    rows = []
+    for ab, pitch in ((2, 1), (1, 2), (1, 1)):
+        sample = dict.fromkeys(STATCAST_SCHEMA, "")
+        sample.update(
+            {
+                "game_pk": "778563",
+                "game_date": game_date,
+                "at_bat_number": str(ab),
+                "pitch_number": str(pitch),
+                "batter": "1",
+                "pitcher": "2",
+            }
+        )
+        rows.append(",".join(sample[k] for k in STATCAST_SCHEMA))
+    return "\n".join([header, *rows]).encode()
+
+
+@respx.mock
+async def test_statcast_game_sorts_pitches_in_order_thrown() -> None:
+    route = respx.get(_CSV_URL).mock(
+        return_value=httpx.Response(200, content=_game_csv("2025-03-18"))
+    )
+    df = await savant.statcast_game(778563)
+    assert route.calls[0].request.url.params["game_pk"] == "778563"
+    assert df.select("at_bat_number", "pitch_number").rows() == [(1, 1), (1, 2), (2, 1)]
+
+
+@respx.mock
+async def test_statcast_game_caches_settled_games_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("BIGLEAGUE_NO_CACHE", raising=False)
+    monkeypatch.setattr(savant, "cache", StatcastCache(tmp_path))
+
+    recent = (date.today() - timedelta(days=1)).isoformat()
+    respx.get(_CSV_URL, params={"game_pk": "2"}).mock(
+        return_value=httpx.Response(200, content=_game_csv(recent))
+    )
+    await savant.statcast_game(2)
+    assert savant.cache.size() == 0  # may still be in progress
+
+    old = respx.get(_CSV_URL, params={"game_pk": "1"}).mock(
+        return_value=httpx.Response(200, content=_game_csv("2025-03-18"))
+    )
+    first = await savant.statcast_game(1)
+    second = await savant.statcast_game(1)
+    assert old.call_count == 1
+    assert first.equals(second)
+
+
+@respx.mock
+async def test_statcast_game_unknown_game_is_empty_with_schema() -> None:
+    respx.get(_CSV_URL).mock(return_value=httpx.Response(200, content=b""))
+    df = await savant.statcast_game(1)
+    assert df.is_empty()
+    assert df.schema == pl.Schema(STATCAST_SCHEMA)
+
+
+@pytest.mark.parametrize("bad", [0, -5, True, "778563", 778563.0])
+async def test_statcast_game_rejects_bad_ids(bad: object) -> None:
+    with pytest.raises(ValueError, match="game_pk"):
+        await savant.statcast_game(bad)  # ty: ignore[invalid-argument-type]
+
+
+class _IntLike:
+    """Stands in for numpy.int64 and friends: integral via __index__ only."""
+
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+    def __index__(self) -> int:
+        return self.value
+
+
+@respx.mock
+async def test_statcast_game_accepts_int_like_ids() -> None:
+    route = respx.get(_CSV_URL).mock(
+        return_value=httpx.Response(200, content=_game_csv("2025-03-18"))
+    )
+    await savant.statcast_game(_IntLike(778563))  # ty: ignore[invalid-argument-type]
+    assert route.calls[0].request.url.params["game_pk"] == "778563"
+
+
+# --- bat tracking ------------------------------------------------------------------
+
+_BAT_URL = "https://baseballsavant.mlb.com/leaderboard/bat-tracking"
+
+
+@respx.mock
+async def test_bat_tracking_renames_id_and_casts_quoted_numbers() -> None:
+    body = (
+        '﻿"id","name","swings_competitive","avg_bat_speed","swing_length"\n'
+        '665833,"Cruz, Oneil",821,"78.760265457","7.758791547"\n'
+    ).encode()
+    route = respx.get(_BAT_URL).mock(return_value=httpx.Response(200, content=body))
+    df = await savant.bat_tracking(2025, "pitcher", min_swings=100)
+    params = route.calls[0].request.url.params
+    assert params["type"] == "pitcher"
+    assert params["seasonStart"] == params["seasonEnd"] == "2025"
+    assert params["minSwings"] == "100"
+    assert df.columns[:2] == ["player_id", "name"]
+    assert df["avg_bat_speed"].dtype == pl.Float64
+    assert df["avg_bat_speed"][0] == pytest.approx(78.760265457)
+
+
+async def test_bat_tracking_rejects_years_before_tracking() -> None:
+    with pytest.raises(ValueError, match="starts in 2023"):
+        await savant.bat_tracking(2022)
+
+
+@pytest.mark.parametrize("bad", [-1, True, "100", 2.5, "Q"])
+async def test_bat_tracking_rejects_bad_min_swings(bad: object) -> None:
+    with pytest.raises(ValueError, match="min_swings"):
+        await savant.bat_tracking(2025, min_swings=bad)  # ty: ignore[invalid-argument-type]

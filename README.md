@@ -80,8 +80,16 @@ per pitch with `avg_speed`, `avg_spin` and `pitch_usage`, and
 values and whiff rates per pitch, use `pitcher_pitch_arsenal_stats`. Automated
 Ball-Strike challenge data is available under `bl.abs`.
 
+`bat_tracking(year)` returns Savant's bat-tracking leaderboard (2023 on): bat
+speed, swing length, squared-up and blast rates, one row per batter, or per
+pitcher with `player_type="pitcher"`. `statcast_game(game_pk)` returns every
+pitch of one game in the order thrown; `game_pk` comes from `schedule`,
+`live_scores` or any Statcast frame.
+
 ```python
 speed = await bl.sprint_speed(2025)
+bats = await bl.bat_tracking(2025)
+game = await bl.statcast_game(778563)
 challenges = await bl.abs.team_summary("NYY", 2025)
 ```
 
