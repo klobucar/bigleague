@@ -516,3 +516,136 @@ async def test_corrupt_cache_is_discarded_and_refetched(
     assert df.height == 1
     assert calls() == len(players._REGISTER_SHARDS)
     assert pl.read_parquet(bad).height == 1  # replaced with a good file
+
+
+# --- ambiguous names ----------------------------------------------------------
+
+
+@pytest.fixture
+def namesake_register(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> pl.DataFrame:
+    """Two big-league Will Smiths, a minor-league Will Smith, and two minor
+    leaguers named Joe Nobody (no MLB years at all)."""
+    monkeypatch.delenv("BIGLEAGUE_NO_CACHE", raising=False)
+    monkeypatch.setenv("BIGLEAGUE_CACHE_DIR", str(tmp_path))
+
+    class _FakeDate:
+        @staticmethod
+        def today() -> _date:
+            return _date(2026, 5, 1)
+
+    monkeypatch.setattr(players, "_dt", type("M", (), {"date": _FakeDate}))
+    df = pl.DataFrame(
+        {
+            "name_last": [
+                "Smith",
+                "Smith",
+                "Smith",
+                "Nobody",
+                "Nobody",
+                "Griffey",
+                "Acuña",
+                "Ohtani",
+                "Lag",
+                "Lag",
+                "Anson",
+            ],
+            "name_first": [
+                "Will",
+                "Will",
+                "Will",
+                "Joe",
+                "Joe",
+                "Ken",
+                "Ronald",
+                "Shohei",
+                "Tom",
+                "Tom",
+                "Cap",
+            ],
+            "key_mlbam": [519293, 684624, 669257, 1, 2, 115136, 660670, 660271, 10, 11, None],
+            "key_fangraphs": [8048, None, 19197, None, None, 1005044] + [None] * 5,
+            "key_bbref": ["smithwi04", None, "smithwi05", None, None, "griffke01"]
+            + [None] * 4
+            + ["ansonca01"],
+            "mlb_played_first": [2012, None, 2019, None, None, 1973, 2018, 2018, 2010, 2000, 1871],
+            "mlb_played_last": [2024, None, 2026, None, None, 1991, 2026, 2026, 2024, 2005, 1897],
+        },
+        schema_overrides={
+            "key_mlbam": pl.Int64,
+            "key_fangraphs": pl.Int64,
+            "mlb_played_first": pl.Int64,
+            "mlb_played_last": pl.Int64,
+        },
+    )
+    df.write_parquet(tmp_path / players._REGISTER_FILENAME)
+    return df
+
+
+async def test_resolve_id_raises_for_two_big_leaguers(namesake_register) -> None:
+    with pytest.raises(players.AmbiguousPlayerError) as info:
+        await players.resolve_id("Will", "Smith")
+    err = info.value
+    assert isinstance(err, ValueError)  # old `except ValueError` still works
+    assert sorted(err.candidates["key_mlbam"].to_list()) == [519293, 669257]
+    assert "519293 (2012-2024)" in str(err)
+    assert "year=" in str(err)
+
+
+async def test_resolve_id_year_narrows_to_the_active_player(namesake_register) -> None:
+    assert await players.resolve_id("Will", "Smith", year=2015) == 519293
+    # An open-ended or current span counts as active this season.
+    assert await players.resolve_id("Will", "Smith", year=2026) == 669257
+    with pytest.raises(players.AmbiguousPlayerError):
+        await players.resolve_id("Will", "Smith", year=2022)  # both active
+    assert await players.resolve_id("Will", "Smith", year=1990) is None
+
+
+async def test_minor_leaguers_without_mlb_years_stay_ambiguous(namesake_register) -> None:
+    with pytest.raises(players.AmbiguousPlayerError, match="no MLB games"):
+        await players.resolve_id("Joe", "Nobody")
+
+
+async def test_mlb_years_raises_for_namesakes_and_accepts_player_id(namesake_register) -> None:
+    with pytest.raises(players.AmbiguousPlayerError, match="player_id="):
+        await players.mlb_years("Will", "Smith")
+    assert await players.mlb_years("Will", "Smith", player_id=519293) == (2012, 2026)
+    assert await players.mlb_years("", "", player_id=669257) == (2019, 2026)
+
+
+async def test_mlb_years_does_not_extend_retired_players(namesake_register) -> None:
+    assert await players.mlb_years("Ken", "Griffey") == (1973, 1991)
+
+
+async def test_mlb_years_minor_league_namesakes_use_the_fallback(namesake_register) -> None:
+    # None of them played in MLB, so any pick gives the same fallback span.
+    assert await players.mlb_years("Joe", "Nobody") == (2023, 2026)
+
+
+async def test_lookup_ignores_accents_both_ways(namesake_register) -> None:
+    assert await players.resolve_id("Ronald", "Acuna") == 660670
+    assert await players.resolve_id("RONALD", "acuña") == 660670
+    found = await players.lookup("Acuna", "Ronald")
+    assert found["name_last"].to_list() == ["Acuña"]  # original spelling kept
+    assert "_last" not in found.columns
+
+
+async def test_minor_league_namesakes_are_not_told_to_pass_year(namesake_register) -> None:
+    with pytest.raises(players.AmbiguousPlayerError) as info:
+        await players.resolve_id("Joe", "Nobody")
+    assert "year=" not in str(info.value)
+    assert "MLBAM id" in str(info.value)
+
+
+async def test_year_does_not_filter_out_an_unambiguous_name(namesake_register) -> None:
+    # Before his debut, but he's the only Shohei Ohtani: year= only breaks ties.
+    assert await players.resolve_id("Shohei", "Ohtani", year=2015) == 660271
+
+
+async def test_year_picks_between_namesakes_by_span(namesake_register) -> None:
+    assert await players.resolve_id("Tom", "Lag", year=2015) == 10
+    assert await players.resolve_id("Tom", "Lag", year=2003) == 11
+
+
+async def test_mlb_years_keeps_historical_players_without_mlbam(namesake_register) -> None:
+    assert await players.mlb_years("Cap", "Anson") == (1871, 1897)
+    assert await players.resolve_id("Cap", "Anson") is None  # no MLBAM to return

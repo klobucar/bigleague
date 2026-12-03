@@ -37,6 +37,7 @@ from typing import Any, Literal
 
 import polars as pl
 
+from bigleague.players import AmbiguousPlayerError
 from bigleague.stats import _fmt, aggregate_career
 
 log = logging.getLogger("bigleague")
@@ -108,6 +109,35 @@ def _name_filter(first: str, last: str) -> Callable[[dict[str, Any]], bool]:
     return keep
 
 
+def _id_filter(player_id: int) -> Callable[[dict[str, Any]], bool]:
+    """A row predicate keeping the record whose MLBAM id (`xMLBAMID`) matches."""
+
+    def keep(record: dict[str, Any]) -> bool:
+        return record.get("xMLBAMID") == player_id
+
+    return keep
+
+
+def _check_unambiguous(first: str, last: str, frames: list[pl.DataFrame]) -> None:
+    """Raise AmbiguousPlayerError if name-matched rows span several players.
+
+    FanGraphs boards carry each player's MLBAM id as `xMLBAMID`. Two rows with
+    the same name and different ids are two people (the 2022 pitching board
+    has two Luis Garcias), so picking either would be a guess. The same id on
+    both boards (a two-way player) is one person and is fine. A row with no
+    id can't be matched to any other, so it counts as its own player.
+    """
+    with_ids = [f for f in frames if "xMLBAMID" in f.columns and not f.is_empty()]
+    if not with_ids:
+        return
+    cols = [c for c in ("xMLBAMID", "Name", "Team") if c in with_ids[0].columns]
+    found = pl.concat([f.select(cols) for f in with_ids], how="vertical_relaxed")
+    pid = pl.col("xMLBAMID")
+    found = found.filter(pid.is_null() | pid.is_first_distinct())
+    if found.height > 1:
+        raise AmbiguousPlayerError(f"{first} {last}", found, "Pass player_id= (the MLBAM id).")
+
+
 # One semaphore per event loop: an asyncio.Semaphore binds to the loop it is
 # first contended on, so a single module-level one would break the second
 # `asyncio.run(...)` in a process. Weak keys let a closed loop's entry go.
@@ -136,12 +166,18 @@ async def _run_limited[**P, R](fn: Callable[P, R], *args: P.args, **kwargs: P.kw
 
 
 async def _player_board(
-    year: int, kind: Literal["bat", "pit"], first: str, last: str
+    year: int,
+    kind: Literal["bat", "pit"],
+    first: str,
+    last: str,
+    player_id: int | None = None,
 ) -> pl.DataFrame:
-    """One season's leaderboard, reduced to the named player's rows."""
-    return await _run_limited(
-        _fetch_leaderboard_sync, year, year, kind, 1, _name_filter(first, last)
-    )
+    """One season's leaderboard, reduced to the player's rows.
+
+    Matches on `player_id` (MLBAM) when given, otherwise on the name.
+    """
+    keep = _id_filter(player_id) if player_id is not None else _name_filter(first, last)
+    return await _run_limited(_fetch_leaderboard_sync, year, year, kind, 1, keep)
 
 
 def _strip_html(df: pl.DataFrame) -> pl.DataFrame:
@@ -422,40 +458,60 @@ async def player_stats_for_year(
     last: str,
     year: int,
     player_type: Literal["pitcher", "batter"],
+    *,
+    player_id: int | None = None,
 ) -> pl.DataFrame | None:
     """One year of FanGraphs stats for a single player; tagged with `_year`.
 
+    Matches on `player_id` (MLBAM) when given, otherwise on the name.
     Returns None on no-data or non-blocking error so callers can keep
-    aggregating other years. `FangraphsBlockedError` always propagates.
+    aggregating other years. `FangraphsBlockedError` always propagates, and
+    so does `AmbiguousPlayerError` when two players on the board share the
+    name.
     """
     try:
         kind: Literal["bat", "pit"] = "pit" if player_type == "pitcher" else "bat"
-        df = await _player_board(year, kind, first, last)
+        df = await _player_board(year, kind, first, last, player_id)
         if df.is_empty():
             return None
-        res = _name_match(df, first, last)
+        res = df if player_id is not None else _name_match(df, first, last)
         if res.is_empty():
             return None
+        if player_id is None:
+            _check_unambiguous(first, last, [res])
         return res.with_columns(pl.lit(year).alias("_year"))
-    except FangraphsBlockedError:
+    except (FangraphsBlockedError, AmbiguousPlayerError):
         raise
     except Exception as exc:
         log.exception("FanGraphs Error [%s %d]: %s", player_type, year, exc)
         return None
 
 
-async def player_stats(first: str, last: str, year: int) -> dict[str, Any]:
+async def player_stats(
+    first: str, last: str, year: int, *, player_id: int | None = None
+) -> dict[str, Any]:
     """FanGraphs season stats for a player; auto-detects pitcher vs batter.
 
     Both boards are fetched concurrently; a pitcher-board match wins. An
     error on one board only surfaces if the answer depended on it: a
     pitcher match is returned even if the batter board failed.
+
+    Pass `player_id` (MLBAM) to match on the id instead of the name. Without
+    it, a name that belongs to two different players that season (on one
+    board, or a pitcher and a batter) raises AmbiguousPlayerError.
     """
     pit_res, bat_res = await asyncio.gather(
-        _player_board(year, "pit", first, last),
-        _player_board(year, "bat", first, last),
+        _player_board(year, "pit", first, last, player_id),
+        _player_board(year, "bat", first, last, player_id),
         return_exceptions=True,
     )
+    matches: dict[str, pl.DataFrame] = {}
+    for kind, res in (("pitcher", pit_res), ("batter", bat_res)):
+        if not isinstance(res, BaseException):
+            matches[kind] = res if player_id is not None else _name_match(res, first, last)
+    if player_id is None:
+        _check_unambiguous(first, last, list(matches.values()))
+
     sides = (
         ("pitcher", pit_res, _PITCHING_KEYS),
         ("batter", bat_res, _BATTING_KEYS),
@@ -463,7 +519,7 @@ async def player_stats(first: str, last: str, year: int) -> dict[str, Any]:
     for kind, res, keys in sides:
         if isinstance(res, BaseException):
             raise res
-        row = _name_match(res, first, last)
+        row = matches[kind]
         if not row.is_empty():
             r = row.row(0, named=True)
             return {
@@ -480,13 +536,16 @@ async def _career_frames_for_side(
     last: str,
     years: list[int],
     side: Literal["pitcher", "batter"],
+    player_id: int | None,
 ) -> list[pl.DataFrame]:
     """Fetch one side's frames for all `years` concurrently, dropping misses."""
-    frames = await asyncio.gather(*(player_stats_for_year(first, last, yr, side) for yr in years))
+    frames = await asyncio.gather(
+        *(player_stats_for_year(first, last, yr, side, player_id=player_id) for yr in years)
+    )
     return [f for f in frames if f is not None]
 
 
-async def career_stats(first: str, last: str) -> dict[str, Any]:
+async def career_stats(first: str, last: str, *, player_id: int | None = None) -> dict[str, Any]:
     """Aggregate a player's career across all years they appear in the
     register's mlb_played_first..last range.
 
@@ -496,34 +555,39 @@ async def career_stats(first: str, last: str) -> dict[str, Any]:
     for that side only. If the probe year has the player on neither side
     (injury year, register noise), both sides are swept across the remaining
     years. All fetches share the FanGraphs request cap.
-    """
-    from bigleague.players import mlb_years
 
-    debut, last_yr = await mlb_years(first, last)
+    Pass `player_id` (MLBAM) to match on the id instead of the name. Without
+    it, a name shared by several big leaguers (Will Smith, Ken Griffey)
+    raises AmbiguousPlayerError.
+    """
+    from bigleague import players
+
+    debut, last_yr = await players.mlb_years(first, last, player_id=player_id)
     years = list(range(debut, last_yr + 1))
+    match_name = player_id is None
 
     probe_year, rest_years = years[0], years[1:]
     pit_probe, bat_probe = await asyncio.gather(
-        player_stats_for_year(first, last, probe_year, "pitcher"),
-        player_stats_for_year(first, last, probe_year, "batter"),
+        player_stats_for_year(first, last, probe_year, "pitcher", player_id=player_id),
+        player_stats_for_year(first, last, probe_year, "batter", player_id=player_id),
     )
     side: Literal["pitcher", "batter"] = "pitcher" if pit_probe is not None else "batter"
     probe = pit_probe if pit_probe is not None else bat_probe
 
     if probe is not None:
-        frames = [probe, *await _career_frames_for_side(first, last, rest_years, side)]
-        return aggregate_career(frames, first, last, years, side)
+        rest = await _career_frames_for_side(first, last, rest_years, side, player_id)
+        return aggregate_career([probe, *rest], first, last, years, side, match_name=match_name)
 
     # Ambiguous probe: the player has no data in the debut year. Sweep both
     # sides together; the pitcher side still wins if both have data.
     pitch_frames, bat_frames = await asyncio.gather(
-        _career_frames_for_side(first, last, rest_years, "pitcher"),
-        _career_frames_for_side(first, last, rest_years, "batter"),
+        _career_frames_for_side(first, last, rest_years, "pitcher", player_id),
+        _career_frames_for_side(first, last, rest_years, "batter", player_id),
     )
     if pitch_frames:
-        return aggregate_career(pitch_frames, first, last, years, "pitcher")
+        return aggregate_career(pitch_frames, first, last, years, "pitcher", match_name=match_name)
     if bat_frames:
-        return aggregate_career(bat_frames, first, last, years, "batter")
+        return aggregate_career(bat_frames, first, last, years, "batter", match_name=match_name)
     raise ValueError(f"No FanGraphs career data found for {first} {last}.")
 
 

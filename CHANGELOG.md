@@ -8,6 +8,26 @@ versions may break.
 
 ### Fixed
 
+- **Breaking: name lookups silently picked one of several players with the
+  same name.** `resolve_id("Will", "Smith")` returned whichever row came
+  first in the register (sometimes a minor leaguer), and `player_stats`
+  returned the first FanGraphs row named "Luis Garcia" when two pitchers
+  shared the name. Players with MLB games now win over minor leaguers. When
+  that still leaves more than one, the lookup raises the new
+  `AmbiguousPlayerError` (a `ValueError`) with the candidates in
+  `.candidates`, instead of guessing.
+  `resolve_id` takes `year=` to narrow by season. `player_stats`,
+  `player_stats_for_year`, `career_stats` and `mlb_years` take `player_id=`
+  (MLBAM) to match on the id instead of the name. Code that relied on a
+  silent pick for a shared name now gets the exception.
+- **Name lookups ignored accented spellings.** The register stores names like
+  "Acuña" and "García", so `resolve_id("Ronald", "Acuna")` found nothing and
+  `resolve_id("Luis", "Garcia")` matched only an unaccented 1999 namesake.
+  `lookup` and everything built on it now ignore case and accents.
+- `mlb_years` extended every player's last year to the current year, so
+  `career_stats` for a long-retired player fetched decades of empty seasons.
+  It now extends only players whose last recorded season is within two years
+  of today, to cover register lag.
 - **Concurrent writes of the same cache entry could corrupt or crash.** Every
   writer of a key shared one `<key>.parquet.tmp` file, so two overlapping
   `statcast()` calls caching the same chunk could publish a half-written

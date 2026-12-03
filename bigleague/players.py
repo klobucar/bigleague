@@ -30,8 +30,10 @@ import asyncio
 import contextlib
 import datetime as _dt
 import os
+import unicodedata
 from io import BytesIO
 from pathlib import Path
+from typing import Any
 
 import polars as pl
 
@@ -102,6 +104,9 @@ _REGISTER_SCHEMA_OVERRIDES: dict[str, pl.DataType | type[pl.DataType]] = {
 # event loop it belongs to) so concurrent first calls share one load.
 _register: pl.DataFrame | None = None
 _register_inflight: tuple[asyncio.AbstractEventLoop, asyncio.Task[pl.DataFrame]] | None = None
+# The register plus folded name columns for matching, built once per loaded
+# register (folding 130k names takes ~20 ms, too slow to redo per lookup).
+_folded: tuple[pl.DataFrame, pl.DataFrame] | None = None
 
 
 def _register_path() -> Path:
@@ -286,9 +291,32 @@ async def _load_register() -> pl.DataFrame:
 
 def _forget_register() -> None:
     """Drop the in-memory register (and any in-flight load). Used by tests."""
-    global _register, _register_inflight
+    global _register, _register_inflight, _folded
     _register = None
     _register_inflight = None
+    _folded = None
+
+
+def _fold(name: str) -> str:
+    """Lowercase and strip accents, so "Acuña" and "acuna" compare equal."""
+    decomposed = unicodedata.normalize("NFKD", name)
+    return "".join(c for c in decomposed if not unicodedata.combining(c)).lower()
+
+
+def _fold_expr(col: str) -> pl.Expr:
+    """`_fold` as a Polars expression."""
+    return pl.col(col).str.normalize("NFKD").str.replace_all(r"\p{Mn}", "").str.to_lowercase()
+
+
+def _with_folded_names(df: pl.DataFrame) -> pl.DataFrame:
+    """`df` plus `_last`/`_first` folded name columns, memoized per register."""
+    global _folded
+    if _folded is None or _folded[0] is not df:
+        _folded = (
+            df,
+            df.with_columns(_last=_fold_expr("name_last"), _first=_fold_expr("name_first")),
+        )
+    return _folded[1]
 
 
 async def lookup(
@@ -298,30 +326,125 @@ async def lookup(
 ) -> pl.DataFrame:
     """Look up players by last (and optional first) name.
 
-    Case-insensitive. With `fuzzy=True`, falls back to a startswith match
-    on first name if the exact match returns nothing. Searches the pruned
-    register, so a name with no id and no MLB years is not returned.
+    Case- and accent-insensitive: "Acuna" finds "Acuña". With `fuzzy=True`,
+    falls back to a startswith match on first name if the exact match returns
+    nothing. Searches the pruned register, so a name with no id and no MLB
+    years is not returned.
     """
-    df = await _load_register()
-    last_lc = last.lower()
-    df = df.filter(pl.col("name_last").str.to_lowercase() == last_lc)
-    if first is None:
-        return df
+    df = _with_folded_names(await _load_register())
+    df = df.filter(pl.col("_last") == _fold(last))
+    if first is not None:
+        first_f = _fold(first)
+        exact = df.filter(pl.col("_first") == first_f)
+        if not exact.is_empty() or not fuzzy:
+            df = exact
+        else:
+            df = df.filter(pl.col("_first").str.starts_with(first_f))
+    return df.drop("_last", "_first")
 
-    first_lc = first.lower()
-    exact = df.filter(pl.col("name_first").str.to_lowercase() == first_lc)
-    if not exact.is_empty() or not fuzzy:
-        return exact
-    return df.filter(pl.col("name_first").str.to_lowercase().str.starts_with(first_lc))
+
+class AmbiguousPlayerError(ValueError):
+    """A name matched more than one player and nothing narrowed it to one.
+
+    `candidates` holds the matching register rows (`key_mlbam`, names and MLB
+    years), or for FanGraphs lookups the matching board rows. Pick the right
+    `key_mlbam` from it and pass that id instead of the name, or pass `year=`
+    where the function takes one.
+
+    Subclasses ValueError, so existing `except ValueError` handlers still
+    catch it.
+    """
+
+    def __init__(self, name: str, candidates: pl.DataFrame, hint: str = "") -> None:
+        self.name = name
+        self.candidates = candidates
+        lines = [_describe_candidate(row) for row in candidates.head(10).iter_rows(named=True)]
+        if candidates.height > 10:
+            lines.append(f"... and {candidates.height - 10} more")
+        msg = f"{name!r} matches {candidates.height} players: " + "; ".join(lines)
+        if hint:
+            msg += f". {hint}"
+        super().__init__(msg)
 
 
-async def resolve_id(first: str, last: str) -> int | None:
-    """Return MLBAM ID for a player or None if unknown / no MLBAM mapping."""
-    res = await lookup(last, first, fuzzy=True)
-    res = res.filter(pl.col("key_mlbam").is_not_null())
+def _describe_candidate(row: dict[str, Any]) -> str:
+    """One candidate as `mlbam 519293 (2012-2024)` for an error message."""
+    pid = row.get("key_mlbam", row.get("xMLBAMID"))
+    first, last = row.get("mlb_played_first"), row.get("mlb_played_last")
+    if first is not None:
+        span = f" ({first}-{last if last is not None else '?'})"
+    elif row.get("Team"):
+        span = f" ({row['Team']})"
+    else:
+        span = " (no MLB games)"
+    return f"mlbam {pid}{span}"
+
+
+def _candidates(df: pl.DataFrame, year: int | None, *, require_id: bool) -> pl.DataFrame:
+    """Narrow name matches to the players the name most plausibly means.
+
+    Duplicate MLBAM ids collapse to one row, and with `require_id` rows
+    without one are dropped. If any candidate has played in the majors, minor
+    leaguers and other register entries with no MLB years are dropped too:
+    "Will Smith" means one of the two big leaguers, not one of the five minor
+    leaguers who share the name.
+
+    `year` only breaks ties: when more than one candidate remains, those whose
+    MLB span covers that year are kept (an open-ended span counts as active
+    through this year). A single candidate is kept whatever its span, so
+    `year=` can't turn an unambiguous name (say, a prospect before his debut,
+    or a player whose register row lags the season) into None.
+    """
+    id_col = pl.col("key_mlbam")
+    df = df.filter(id_col.is_null() | id_col.is_first_distinct())
+    if require_id:
+        df = df.filter(id_col.is_not_null())
+    played = df.filter(pl.col("mlb_played_first").is_not_null())
+    if not played.is_empty():
+        df = played
+    if year is not None and df.height > 1:
+        cy = _dt.date.today().year
+        df = df.filter(
+            pl.col("mlb_played_first").is_not_null()
+            & (pl.col("mlb_played_first") <= year)
+            & (pl.col("mlb_played_last").fill_null(cy) >= year)
+        )
+    return df
+
+
+async def _resolve_row(first: str, last: str, year: int | None = None) -> dict[str, Any] | None:
+    """The single register row a name refers to, or None if there is none.
+
+    Raises AmbiguousPlayerError when more than one player remains after
+    `_candidates` narrows the matches.
+    """
+    res = _candidates(await lookup(last, first, fuzzy=True), year, require_id=True)
     if res.is_empty():
         return None
-    return int(res["key_mlbam"][0])
+    if res.height > 1:
+        # year= can only separate players with MLB spans; for minor leaguers
+        # it would filter everyone out, so don't suggest it.
+        can_narrow = year is None and res["mlb_played_first"].is_not_null().all()
+        hint = (
+            "Pass year= to narrow by season, or use the MLBAM id instead of the name."
+            if can_narrow
+            else "Pass the MLBAM id instead of the name."
+        )
+        raise AmbiguousPlayerError(f"{first} {last}", res, hint)
+    return res.row(0, named=True)
+
+
+async def resolve_id(first: str, last: str, *, year: int | None = None) -> int | None:
+    """Return the MLBAM ID for a player, or None if unknown / no MLBAM mapping.
+
+    When several people share the name, players with MLB games win over
+    minor leaguers. If that still leaves more than one (two big leaguers
+    named Will Smith), `year` keeps only those active that season; if the
+    name is still ambiguous, AmbiguousPlayerError is raised with the
+    candidates rather than guessing.
+    """
+    row = await _resolve_row(first, last, year)
+    return None if row is None else int(row["key_mlbam"])
 
 
 async def reverse_lookup(player_ids: list[int]) -> pl.DataFrame:
@@ -330,23 +453,40 @@ async def reverse_lookup(player_ids: list[int]) -> pl.DataFrame:
     return df.filter(pl.col("key_mlbam").is_in(player_ids))
 
 
-async def mlb_years(first: str, last: str) -> tuple[int, int]:
+async def mlb_years(first: str, last: str, *, player_id: int | None = None) -> tuple[int, int]:
     """Return (debut_year, last_active_year) for a player.
 
     Falls back to (current_year - 3, current_year) if the register has no
-    MLB-played dates for this name. For active players whose
-    `mlb_played_last` lags the current calendar year, we extend the
-    upper bound to today's year so callers don't miss this season.
+    MLB-played dates for this player. The register lags the live season, so a
+    player whose last recorded year is within two seasons of today is treated
+    as possibly active and extended to this year; a long-retired player's
+    span is left alone.
+
+    Pass `player_id` (MLBAM) to skip name matching. A name shared by several
+    big leaguers raises AmbiguousPlayerError.
     """
     cy = _dt.date.today().year
-    res = await lookup(last, first, fuzzy=True)
-    if res.is_empty():
+    if player_id is not None:
+        rows = (await reverse_lookup([player_id])).head(1)
+        row = rows.row(0, named=True) if not rows.is_empty() else None
+    else:
+        # Only big leaguers can be ambiguous here: if no candidate has MLB
+        # years, every answer is the same fallback span.
+        played = _candidates(await lookup(last, first, fuzzy=True), None, require_id=False)
+        played = played.filter(pl.col("mlb_played_first").is_not_null())
+        if played.height > 1:
+            raise AmbiguousPlayerError(
+                f"{first} {last}", played, "Pass player_id= (the MLBAM id) instead."
+            )
+        row = played.row(0, named=True) if not played.is_empty() else None
+    if row is None:
         return (cy - 3, cy)
 
-    row = res.row(0, named=True)
     debut = row.get("mlb_played_first")
     last_yr = row.get("mlb_played_last")
 
     debut_int = int(debut) if debut is not None else (cy - 3)
     last_int = int(last_yr) if last_yr is not None else cy
-    return (debut_int, max(last_int, cy))
+    if last_int >= cy - 2:
+        last_int = cy
+    return (debut_int, last_int)

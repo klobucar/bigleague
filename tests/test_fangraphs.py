@@ -280,7 +280,7 @@ async def test_top_leaderboard_sorts_ascending_for_era(monkeypatch: pytest.Monke
 
 
 def _patch_mlb_years(monkeypatch: pytest.MonkeyPatch, debut: int, last: int) -> None:
-    async def _fake_years(_first: str, _last: str) -> tuple[int, int]:
+    async def _fake_years(_first: str, _last: str, **_kw: Any) -> tuple[int, int]:
         return (debut, last)
 
     import bigleague.players as players_mod
@@ -843,3 +843,113 @@ async def test_player_stats_prefers_pitcher_when_on_both_boards(
     row = {"Name": "Two Way", "Team": "LAD", "ERA": 3.0, "AVG": 0.280}
     _patch_cc(monkeypatch, MagicMock(return_value=_fake_resp(200, {"data": [row]})))
     assert (await fangraphs.player_stats("Two", "Way", 2024))["type"] == "pitcher"
+
+
+# --- ambiguous names / player_id ----------------------------------------------
+
+
+def _board(*rows: dict[str, Any]) -> dict[str, Any]:
+    return {"data": list(rows)}
+
+
+async def test_player_stats_raises_when_two_players_share_a_name_on_one_board(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pit = _board(
+        {"Name": "Luis Garcia", "Team": "HOU", "xMLBAMID": 677651, "ERA": 3.7},
+        {"Name": "Luis Garcia", "Team": "SDP", "xMLBAMID": 472610, "ERA": 3.4},
+    )
+
+    def _get(_url, params, **_kw):
+        return _fake_resp(200, pit if params["stats"] == "pit" else {"data": []})
+
+    _patch_cc(monkeypatch, MagicMock(side_effect=_get))
+    with pytest.raises(fangraphs.AmbiguousPlayerError) as info:
+        await fangraphs.player_stats("Luis", "Garcia", 2022)
+    assert sorted(info.value.candidates["xMLBAMID"].to_list()) == [472610, 677651]
+
+
+async def test_player_stats_raises_for_a_pitcher_and_a_batter_namesake(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pit = _board({"Name": "Will Smith", "Team": "TEX", "xMLBAMID": 519293, "ERA": 3.0})
+    bat = _board({"Name": "Will Smith", "Team": "LAD", "xMLBAMID": 669257, "AVG": 0.26})
+
+    def _get(_url, params, **_kw):
+        return _fake_resp(200, pit if params["stats"] == "pit" else bat)
+
+    _patch_cc(monkeypatch, MagicMock(side_effect=_get))
+    with pytest.raises(fangraphs.AmbiguousPlayerError):
+        await fangraphs.player_stats("Will", "Smith", 2024)
+
+
+async def test_two_way_player_on_both_boards_is_not_ambiguous(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pit = _board({"Name": "Shohei Ohtani", "Team": "LAA", "xMLBAMID": 660271, "ERA": 3.1})
+    bat = _board({"Name": "Shohei Ohtani", "Team": "LAA", "xMLBAMID": 660271, "AVG": 0.3})
+
+    def _get(_url, params, **_kw):
+        return _fake_resp(200, pit if params["stats"] == "pit" else bat)
+
+    _patch_cc(monkeypatch, MagicMock(side_effect=_get))
+    out = await fangraphs.player_stats("Shohei", "Ohtani", 2023)
+    assert out["type"] == "pitcher"
+
+
+async def test_player_stats_player_id_picks_the_row_by_mlbam_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pit = _board(
+        {"Name": "Luis Garcia", "Team": "HOU", "xMLBAMID": 677651, "ERA": 3.7},
+        {"Name": "Luis Garcia", "Team": "SDP", "xMLBAMID": 472610, "ERA": 3.4},
+    )
+
+    def _get(_url, params, **_kw):
+        return _fake_resp(200, pit if params["stats"] == "pit" else {"data": []})
+
+    _patch_cc(monkeypatch, MagicMock(side_effect=_get))
+    out = await fangraphs.player_stats("Luis", "Garcia", 2022, player_id=472610)
+    assert out["team"] == "SDP"
+
+
+async def test_career_stats_by_player_id_ignores_name_spelling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Matched by id, a FanGraphs name with a suffix ("Jr.") still counts."""
+    _patch_mlb_years(monkeypatch, 2020, 2021)
+
+    def _get(_url, params, **_kw):
+        if params["stats"] == "pit":
+            return _fake_resp(200, {"data": []})
+        row = {
+            "Name": "Jazz Chisholm Jr.",
+            "Team": "NYY",
+            "xMLBAMID": 665862,
+            "PA": 500.0,
+            "AVG": 0.250,
+            "WAR": 3.0,
+        }
+        return _fake_resp(200, {"data": [row]})
+
+    _patch_cc(monkeypatch, MagicMock(side_effect=_get))
+    out = await fangraphs.career_stats("Jazz", "Chisholm", player_id=665862)
+    stats_block = out["stats"]
+    assert isinstance(stats_block, dict)
+    assert stats_block["Seasons"] == "2"
+    assert stats_block["WAR"] == "6.000"
+
+
+def test_rows_without_mlbam_ids_count_as_separate_players() -> None:
+    import polars as pl
+    from bigleague.players import AmbiguousPlayerError
+
+    board = pl.DataFrame(
+        {"xMLBAMID": [None, None], "Name": ["Luis Garcia"] * 2, "Team": ["HOU", "SDP"]},
+        schema_overrides={"xMLBAMID": pl.Int64},
+    )
+    with pytest.raises(AmbiguousPlayerError):
+        fangraphs._check_unambiguous("Luis", "Garcia", [board])
+    # The same id twice (one player on both boards) is still fine.
+    one = pl.DataFrame({"xMLBAMID": [660271], "Name": ["Shohei Ohtani"], "Team": ["LAD"]})
+    fangraphs._check_unambiguous("Shohei", "Ohtani", [one, one])
