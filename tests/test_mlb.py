@@ -573,7 +573,7 @@ async def test_players_multi_season_fetches_concurrently_and_keeps_order(
             raise RuntimeError("upstream 500")
         return [{"id": season}]
 
-    monkeypatch.setattr(mlb, "players", _fake_players)
+    monkeypatch.setattr(mlb, "_players_rows", _fake_players)
     with caplog.at_level("WARNING", logger="bigleague"):
         out = await mlb.players_multi_season([2024, 2022, 2023])
 
@@ -590,7 +590,7 @@ async def test_players_multi_season_propagates_cancellation(
     async def _cancelled(_season: int) -> list[dict]:
         raise asyncio.CancelledError
 
-    monkeypatch.setattr(mlb, "players", _cancelled)
+    monkeypatch.setattr(mlb, "_players_rows", _cancelled)
     with pytest.raises(asyncio.CancelledError):
         await mlb.players_multi_season([2024])
 
@@ -617,3 +617,117 @@ async def test_standings_empty_raises() -> None:
     respx.get(f"{_BASE}/standings").mock(return_value=httpx.Response(200, json={"records": []}))
     with pytest.raises(ValueError, match="No standings data for 2024"):
         await mlb.standings(2024)
+
+
+# --- as_frame -------------------------------------------------------------------
+
+
+@respx.mock
+async def test_schedule_as_frame_types_dates_and_times() -> None:
+    import polars as pl
+
+    respx.get(f"{_BASE}/schedule").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "dates": [
+                    {
+                        "date": "2024-04-01",
+                        "games": [
+                            _sched_game(1, 147, 111, home_score=5, away_score=1, winner="home"),
+                            _sched_game(
+                                2, 111, 147, state="Preview", detailed="Scheduled", time=""
+                            ),
+                        ],
+                    }
+                ]
+            },
+        )
+    )
+    df = await mlb.schedule("NYY", 2024, as_frame=True)
+    assert df.schema["date"] == pl.Date
+    assert df.schema["start_time"] == pl.Datetime("us", "UTC")
+    assert df.schema["game_pk"] == pl.Int64
+    assert df["status"].to_list() == ["S", "W"]  # "" start time sorts first
+    assert df["start_time"].null_count() == 1  # TBD start time -> null
+    assert df.filter(pl.col("game_pk") == 1)["record"][0] == "1-0"
+
+
+@respx.mock
+async def test_standings_as_frame_is_one_row_per_team_with_numbers() -> None:
+    respx.get(f"{_BASE}/standings").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "records": [
+                    {
+                        "division": {"nameShort": "AL East"},
+                        "teamRecords": [
+                            {
+                                "team": {"name": "NYY"},
+                                "wins": 94,
+                                "losses": 68,
+                                "gamesBack": "-",
+                                "winningPercentage": ".580",
+                            },
+                            {
+                                "team": {"name": "BOS"},
+                                "wins": 89,
+                                "losses": 73,
+                                "gamesBack": "5.0",
+                                "winningPercentage": ".549",
+                            },
+                        ],
+                    }
+                ]
+            },
+        )
+    )
+    df = await mlb.standings(2025, as_frame=True)
+    assert df.columns == ["division", "name", "w", "l", "gb", "pct"]
+    assert df["gb"].to_list() == [0.0, 5.0]
+    assert df["pct"].to_list() == [0.58, 0.549]
+
+
+@respx.mock
+async def test_roster_as_frame_matches_the_dict_rows() -> None:
+    respx.get(f"{_BASE}/teams/147/roster").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "roster": [
+                    {
+                        "person": {"fullName": "Aaron Judge"},
+                        "position": {"abbreviation": "RF"},
+                        "status": {"description": "Active"},
+                    }
+                ]
+            },
+        )
+    )
+    rows = await mlb.roster("NYY")
+    df = await mlb.roster("NYY", as_frame=True)
+    assert df.to_dicts() == rows
+
+
+async def test_players_multi_season_as_frame_keeps_types_when_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _none(_season: int) -> list[dict]:
+        return []
+
+    monkeypatch.setattr(mlb, "_players_rows", _none)
+    df = await mlb.players_multi_season([2024], as_frame=True)
+    assert df.is_empty()
+    assert df.columns == ["id", "first", "last", "team", "position"]
+
+
+def test_to_frame_parses_start_times_with_fractional_seconds() -> None:
+    from datetime import UTC, datetime
+
+    import polars as pl
+
+    rows = [{"start_time": "2026-04-01T23:05:00.123Z"}, {"start_time": "2026-04-02T17:10:00Z"}]
+    df = mlb._to_frame(rows, {"start_time": pl.Datetime("us", "UTC")})
+    assert df["start_time"].null_count() == 0
+    assert df["start_time"][0] == datetime(2026, 4, 1, 23, 5, tzinfo=UTC)
