@@ -110,6 +110,15 @@ for game in last_five:
 with the team's running win-loss record. Status is `W` or `L` for final
 games, `P` for postponed or suspended games, and `S` for scheduled games.
 
+These functions return lists of dicts by default. Pass `as_frame=True` for a
+Polars DataFrame instead, with dates as `pl.Date` and start times as UTC
+`pl.Datetime`. `standings(year, as_frame=True)` is flattened to one row per
+team.
+
+```python
+season = await bl.schedule("NYY", 2025, as_frame=True)
+```
+
 Use team abbreviations such as `NYY` or `LAD` with `live_scores`,
 `next_game`, `recent_results`, `roster`, `injuries`, and `transactions`.
 Use `standings(year)` for division standings. Player lists are available

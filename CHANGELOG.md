@@ -15,6 +15,14 @@ versions may break.
   Each write now uses its own temp file, removed if the write fails. The
   Chadwick register cache gets the same fix.
 
+### Added
+
+- MLB Stats API functions (`schedule`, `standings`, `roster`, `injuries`,
+  `transactions`, `live_scores`, `recent_results`, `mlb.players`,
+  `mlb.players_multi_season`) take `as_frame=True` to return a typed Polars
+  DataFrame. `standings` is flattened to one row per team, with numeric `gb`
+  and `pct`.
+
 ### Changed
 
 - **FanGraphs requests are capped at 3 in flight at once,** and the rest

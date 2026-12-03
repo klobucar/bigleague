@@ -8,7 +8,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import date, timedelta
-from typing import Any
+from typing import Any, Literal, overload
+
+import polars as pl
 
 from bigleague.http import mlb_get
 
@@ -97,11 +99,8 @@ def _team_id(abbrev: str) -> int:
 # ---------------------------------------------------------------------------
 
 
-async def roster(team: str) -> list[dict[str, str]]:
-    """Active 26-man roster: [{name, pos, status}].
-
-    Raises ValueError if the API returns no roster rows for the team.
-    """
+async def _roster_rows(team: str) -> list[dict[str, str]]:
+    """Rows for `roster`; see it for the fields."""
     tid = _team_id(team)
     data = await mlb_get(f"/teams/{tid}/roster", {"rosterType": "active"})
     rows = data.get("roster", [])
@@ -117,13 +116,8 @@ async def roster(team: str) -> list[dict[str, str]]:
     ]
 
 
-async def injuries(team: str) -> list[dict[str, str]]:
-    """Players currently on the IL: [{name, pos, note}].
-
-    The legacy `rosterType=injuries` endpoint was broken silently for
-    most of 2025 — it now returns the active roster. Pull the 40-man
-    instead and filter on D* status codes (D7/D10/D15/D60).
-    """
+async def _injuries_rows(team: str) -> list[dict[str, str]]:
+    """Rows for `injuries`; see it for the fields."""
     tid = _team_id(team)
     data = await mlb_get(f"/teams/{tid}/roster", {"rosterType": "40Man"})
     rows = data.get("roster", [])
@@ -152,11 +146,8 @@ async def injuries(team: str) -> list[dict[str, str]]:
     return out
 
 
-async def transactions(team: str, days: int = 7) -> list[dict[str, str]]:
-    """Recent roster transactions, newest first: [{date, desc}].
-
-    Raises ValueError if the team has no transactions in the window.
-    """
+async def _transactions_rows(team: str, days: int = 7) -> list[dict[str, str]]:
+    """Rows for `transactions`; see it for the fields."""
     tid = _team_id(team)
     today = date.today()
     start = today - timedelta(days=days)
@@ -185,11 +176,8 @@ async def transactions(team: str, days: int = 7) -> list[dict[str, str]]:
 # ---------------------------------------------------------------------------
 
 
-async def live_scores(team: str) -> list[dict[str, Any]]:
-    """Today's games for a team with linescore details.
-
-    Raises ValueError if the team has no game today (e.g. an off day).
-    """
+async def _live_scores_rows(team: str) -> list[dict[str, Any]]:
+    """Rows for `live_scores`; see it for the fields."""
     tid = _team_id(team)
     today = date.today().strftime("%Y-%m-%d")
     data = await mlb_get(
@@ -268,12 +256,10 @@ async def next_game(team: str) -> dict[str, str]:
     raise ValueError(f"No upcoming games found for {team} in the next 14 days.")
 
 
-async def recent_results(team: str, n: int = 10, lookback_days: int = 30) -> list[dict[str, Any]]:
-    """Last N completed regular-season games, oldest -> newest.
-
-    `result` is "W"/"L"/"P" — P covers postponed/suspended (kept so the
-    caller can render them as a neutral marker rather than dropping).
-    """
+async def _recent_results_rows(
+    team: str, n: int = 10, lookback_days: int = 30
+) -> list[dict[str, Any]]:
+    """Rows for `recent_results`; see it for the fields."""
     tid = _team_id(team)
     today = date.today()
     start = today - timedelta(days=lookback_days)
@@ -325,26 +311,8 @@ async def recent_results(team: str, n: int = 10, lookback_days: int = 30) -> lis
     return out[-n:]
 
 
-async def schedule(team: str, year: int, game_type: str = "R") -> list[dict[str, Any]]:
-    """A team's full-season schedule with results and a running record.
-
-    Games come back in play order (doubleheaders by start time). Each row:
-
-    - `date`, `start_time` (UTC ISO timestamp), `game_pk`
-    - `is_home`, `opponent` (canonical abbreviation, or the team name when
-      the id is unknown)
-    - `status`: "W"/"L" for final games, "P" for postponed or suspended,
-      "S" for games not yet played
-    - `score`: "ours-theirs" for final games, otherwise ""
-    - `record`: the team's "W-L" after that game (carried forward over
-      postponed and scheduled rows)
-
-    `game_type` is the MLB Stats API code: "R" regular season (default),
-    "S" spring training, "P" postseason.
-
-    Raises ValueError if the API returns no games (e.g. a future season
-    whose schedule hasn't been published).
-    """
+async def _schedule_rows(team: str, year: int, game_type: str = "R") -> list[dict[str, Any]]:
+    """Rows for `schedule`; see it for the fields."""
     tid = _team_id(team)
     data = await mlb_get(
         "/schedule",
@@ -405,8 +373,8 @@ async def schedule(team: str, year: int, game_type: str = "R") -> list[dict[str,
 # ---------------------------------------------------------------------------
 
 
-async def players(season: int) -> list[dict[str, Any]]:
-    """Full MLB player roster for a season: [{id, first, last, team, position}]."""
+async def _players_rows(season: int) -> list[dict[str, Any]]:
+    """Rows for `players`; see it for the fields."""
     data = await mlb_get("/sports/1/players", {"season": season})
     out: list[dict[str, Any]] = []
     for p in data.get("people", []):
@@ -427,12 +395,9 @@ async def players(season: int) -> list[dict[str, Any]]:
     return out
 
 
-async def players_multi_season(seasons: list[int]) -> list[dict[str, Any]]:
-    """Fetch players for multiple seasons concurrently; log per-season failures.
-
-    Results keep the order of `seasons`; a failed season contributes nothing.
-    """
-    results = await asyncio.gather(*(players(s) for s in seasons), return_exceptions=True)
+async def _players_multi_season_rows(seasons: list[int]) -> list[dict[str, Any]]:
+    """Rows for `players_multi_season`; see it for the fields."""
+    results = await asyncio.gather(*(_players_rows(s) for s in seasons), return_exceptions=True)
     combined: list[dict[str, Any]] = []
     for season, result in zip(seasons, results, strict=True):
         if isinstance(result, BaseException):
@@ -444,11 +409,8 @@ async def players_multi_season(seasons: list[int]) -> list[dict[str, Any]]:
     return combined
 
 
-async def standings(year: int) -> list[dict[str, Any]]:
-    """MLB division standings: list of {division, teams: [{name, w, l, gb, pct}]}.
-
-    Raises ValueError if the API has no standings records for the year.
-    """
+async def _standings_rows(year: int) -> list[dict[str, Any]]:
+    """Rows for `standings`; see it for the fields."""
     data = await mlb_get(
         "/standings",
         {
@@ -479,3 +441,323 @@ async def standings(year: int) -> list[dict[str, Any]]:
         ]
         out.append({"division": div, "teams": teams})
     return out
+
+
+# ---------------------------------------------------------------------------
+# Public API: rows as dicts (default) or as a Polars frame (as_frame=True)
+# ---------------------------------------------------------------------------
+
+# Frame schemas. Dates come back as `pl.Date`, start times as UTC
+# `pl.Datetime`, so frames from different calls join and sort cleanly.
+_UTC_DATETIME = pl.Datetime("us", "UTC")
+_ROSTER_SCHEMA: dict[str, Any] = {"name": pl.String, "pos": pl.String, "status": pl.String}
+_INJURIES_SCHEMA: dict[str, Any] = {"name": pl.String, "pos": pl.String, "note": pl.String}
+_TRANSACTIONS_SCHEMA: dict[str, Any] = {"date": pl.Date, "desc": pl.String}
+_LIVE_SCORES_SCHEMA: dict[str, Any] = {
+    "game_pk": pl.Int64,
+    "home_team": pl.String,
+    "away_team": pl.String,
+    "home_score": pl.Int64,
+    "away_score": pl.Int64,
+    "status": pl.String,
+    "inning": pl.String,
+    "outs": pl.Int64,
+    "start_time": _UTC_DATETIME,
+}
+_RECENT_RESULTS_SCHEMA: dict[str, Any] = {
+    "date": pl.Date,
+    "is_home": pl.Boolean,
+    "result": pl.String,
+    "opponent": pl.String,
+    "score": pl.String,
+}
+_SCHEDULE_SCHEMA: dict[str, Any] = {
+    "date": pl.Date,
+    "start_time": _UTC_DATETIME,
+    "game_pk": pl.Int64,
+    "is_home": pl.Boolean,
+    "opponent": pl.String,
+    "status": pl.String,
+    "score": pl.String,
+    "record": pl.String,
+}
+_PLAYERS_SCHEMA: dict[str, Any] = {
+    "id": pl.Int64,
+    "first": pl.String,
+    "last": pl.String,
+    "team": pl.String,
+    "position": pl.String,
+}
+_STANDINGS_SCHEMA: dict[str, Any] = {
+    "division": pl.String,
+    "name": pl.String,
+    "w": pl.Int64,
+    "l": pl.Int64,
+    "gb": pl.Float64,
+    "pct": pl.Float64,
+}
+
+
+def _to_frame(rows: list[dict[str, Any]], schema: dict[str, Any]) -> pl.DataFrame:
+    """Build a frame with `schema`, parsing date and timestamp strings.
+
+    Rows are built as strings first for those columns, so an unparseable or
+    empty value ("" for a TBD start time) becomes null instead of an error.
+    """
+    raw = {
+        name: (pl.String if dtype == pl.Date or isinstance(dtype, pl.Datetime) else dtype)
+        for name, dtype in schema.items()
+    }
+    df = (
+        pl.DataFrame(rows, schema=raw, strict=False, orient="row")
+        if rows
+        else pl.DataFrame(schema=raw)
+    )
+    casts = []
+    for name, dtype in schema.items():
+        if dtype == pl.Date:
+            casts.append(pl.col(name).str.to_date("%Y-%m-%d", strict=False))
+        elif isinstance(dtype, pl.Datetime):
+            casts.append(
+                # Drop any fractional seconds so "...:00.123Z" parses rather
+                # than silently becoming null under strict=False.
+                pl.col(name)
+                .str.replace(r"\.\d+Z$", "Z")
+                .str.to_datetime(
+                    "%Y-%m-%dT%H:%M:%SZ", time_unit="us", time_zone="UTC", strict=False
+                )
+            )
+    return df.with_columns(casts) if casts else df
+
+
+def _standings_frame(divisions: list[dict[str, Any]]) -> pl.DataFrame:
+    """Flatten `standings` into one row per team, with numeric gb and pct.
+
+    A division leader's "-" games back becomes 0.0.
+    """
+    rows = [
+        {
+            "division": div["division"],
+            "name": team["name"],
+            "w": team["w"],
+            "l": team["l"],
+            "gb": 0.0 if team["gb"] in ("-", "—") else _float_or_none(team["gb"]),
+            "pct": _float_or_none(team["pct"]),
+        }
+        for div in divisions
+        for team in div["teams"]
+    ]
+    return (
+        pl.DataFrame(rows, schema=_STANDINGS_SCHEMA, orient="row")
+        if rows
+        else pl.DataFrame(schema=_STANDINGS_SCHEMA)
+    )
+
+
+def _float_or_none(value: object) -> float | None:
+    try:
+        return float(str(value).lstrip("+"))
+    except ValueError:
+        return None
+
+
+@overload
+async def roster(team: str, *, as_frame: Literal[False] = False) -> list[dict[str, str]]: ...
+@overload
+async def roster(team: str, *, as_frame: Literal[True]) -> pl.DataFrame: ...
+@overload
+async def roster(team: str, *, as_frame: bool) -> list[dict[str, str]] | pl.DataFrame: ...
+async def roster(team: str, *, as_frame: bool = False) -> list[dict[str, str]] | pl.DataFrame:
+    """Active 26-man roster: [{name, pos, status}].
+
+    Raises ValueError if the API returns no roster rows for the team.
+
+    With `as_frame=True` the result is a Polars DataFrame with the same fields as columns.
+    """
+    rows = await _roster_rows(team)
+    return _to_frame(rows, _ROSTER_SCHEMA) if as_frame else rows
+
+
+@overload
+async def injuries(team: str, *, as_frame: Literal[False] = False) -> list[dict[str, str]]: ...
+@overload
+async def injuries(team: str, *, as_frame: Literal[True]) -> pl.DataFrame: ...
+@overload
+async def injuries(team: str, *, as_frame: bool) -> list[dict[str, str]] | pl.DataFrame: ...
+async def injuries(team: str, *, as_frame: bool = False) -> list[dict[str, str]] | pl.DataFrame:
+    """Players currently on the IL: [{name, pos, note}].
+
+    The legacy `rosterType=injuries` endpoint was broken silently for
+    most of 2025 — it now returns the active roster. Pull the 40-man
+    instead and filter on D* status codes (D7/D10/D15/D60).
+
+    With `as_frame=True` the result is a Polars DataFrame with the same fields as columns.
+    """
+    rows = await _injuries_rows(team)
+    return _to_frame(rows, _INJURIES_SCHEMA) if as_frame else rows
+
+
+@overload
+async def transactions(
+    team: str, days: int = 7, *, as_frame: Literal[False] = False
+) -> list[dict[str, str]]: ...
+@overload
+async def transactions(team: str, days: int = 7, *, as_frame: Literal[True]) -> pl.DataFrame: ...
+@overload
+async def transactions(
+    team: str, days: int = 7, *, as_frame: bool
+) -> list[dict[str, str]] | pl.DataFrame: ...
+async def transactions(
+    team: str, days: int = 7, *, as_frame: bool = False
+) -> list[dict[str, str]] | pl.DataFrame:
+    """Recent roster transactions, newest first: [{date, desc}].
+
+    Raises ValueError if the team has no transactions in the window.
+
+    With `as_frame=True` the result is a Polars DataFrame with the same fields as columns
+    (dates as `pl.Date`).
+    """
+    rows = await _transactions_rows(team, days)
+    return _to_frame(rows, _TRANSACTIONS_SCHEMA) if as_frame else rows
+
+
+@overload
+async def live_scores(team: str, *, as_frame: Literal[False] = False) -> list[dict[str, Any]]: ...
+@overload
+async def live_scores(team: str, *, as_frame: Literal[True]) -> pl.DataFrame: ...
+@overload
+async def live_scores(team: str, *, as_frame: bool) -> list[dict[str, Any]] | pl.DataFrame: ...
+async def live_scores(team: str, *, as_frame: bool = False) -> list[dict[str, Any]] | pl.DataFrame:
+    """Today's games for a team with linescore details.
+
+    Raises ValueError if the team has no game today (e.g. an off day).
+
+    With `as_frame=True` the result is a Polars DataFrame with the same fields as columns
+    (start times as UTC `pl.Datetime`).
+    """
+    rows = await _live_scores_rows(team)
+    return _to_frame(rows, _LIVE_SCORES_SCHEMA) if as_frame else rows
+
+
+@overload
+async def recent_results(
+    team: str, n: int = 10, lookback_days: int = 30, *, as_frame: Literal[False] = False
+) -> list[dict[str, Any]]: ...
+@overload
+async def recent_results(
+    team: str, n: int = 10, lookback_days: int = 30, *, as_frame: Literal[True]
+) -> pl.DataFrame: ...
+@overload
+async def recent_results(
+    team: str, n: int = 10, lookback_days: int = 30, *, as_frame: bool
+) -> list[dict[str, Any]] | pl.DataFrame: ...
+async def recent_results(
+    team: str, n: int = 10, lookback_days: int = 30, *, as_frame: bool = False
+) -> list[dict[str, Any]] | pl.DataFrame:
+    """Last N completed regular-season games, oldest -> newest.
+
+    `result` is "W"/"L"/"P" — P covers postponed/suspended (kept so the
+    caller can render them as a neutral marker rather than dropping).
+
+    With `as_frame=True` the result is a Polars DataFrame with the same fields as columns
+    (dates as `pl.Date`).
+    """
+    rows = await _recent_results_rows(team, n, lookback_days)
+    return _to_frame(rows, _RECENT_RESULTS_SCHEMA) if as_frame else rows
+
+
+@overload
+async def schedule(
+    team: str, year: int, game_type: str = "R", *, as_frame: Literal[False] = False
+) -> list[dict[str, Any]]: ...
+@overload
+async def schedule(
+    team: str, year: int, game_type: str = "R", *, as_frame: Literal[True]
+) -> pl.DataFrame: ...
+@overload
+async def schedule(
+    team: str, year: int, game_type: str = "R", *, as_frame: bool
+) -> list[dict[str, Any]] | pl.DataFrame: ...
+async def schedule(
+    team: str, year: int, game_type: str = "R", *, as_frame: bool = False
+) -> list[dict[str, Any]] | pl.DataFrame:
+    """A team's full-season schedule with results and a running record.
+
+    Games come back in play order (doubleheaders by start time). Each row:
+
+    - `date`, `start_time` (UTC ISO timestamp), `game_pk`
+    - `is_home`, `opponent` (canonical abbreviation, or the team name when
+      the id is unknown)
+    - `status`: "W"/"L" for final games, "P" for postponed or suspended,
+      "S" for games not yet played
+    - `score`: "ours-theirs" for final games, otherwise ""
+    - `record`: the team's "W-L" after that game (carried forward over
+      postponed and scheduled rows)
+
+    `game_type` is the MLB Stats API code: "R" regular season (default),
+    "S" spring training, "P" postseason.
+
+    Raises ValueError if the API returns no games (e.g. a future season
+    whose schedule hasn't been published).
+
+    With `as_frame=True` the result is a Polars DataFrame with the same fields as columns
+    (dates as `pl.Date`, start times as UTC `pl.Datetime`).
+    """
+    rows = await _schedule_rows(team, year, game_type)
+    return _to_frame(rows, _SCHEDULE_SCHEMA) if as_frame else rows
+
+
+@overload
+async def players(season: int, *, as_frame: Literal[False] = False) -> list[dict[str, Any]]: ...
+@overload
+async def players(season: int, *, as_frame: Literal[True]) -> pl.DataFrame: ...
+@overload
+async def players(season: int, *, as_frame: bool) -> list[dict[str, Any]] | pl.DataFrame: ...
+async def players(season: int, *, as_frame: bool = False) -> list[dict[str, Any]] | pl.DataFrame:
+    """Full MLB player roster for a season: [{id, first, last, team, position}].
+
+    With `as_frame=True` the result is a Polars DataFrame with the same fields as columns.
+    """
+    rows = await _players_rows(season)
+    return _to_frame(rows, _PLAYERS_SCHEMA) if as_frame else rows
+
+
+@overload
+async def players_multi_season(
+    seasons: list[int], *, as_frame: Literal[False] = False
+) -> list[dict[str, Any]]: ...
+@overload
+async def players_multi_season(seasons: list[int], *, as_frame: Literal[True]) -> pl.DataFrame: ...
+@overload
+async def players_multi_season(
+    seasons: list[int], *, as_frame: bool
+) -> list[dict[str, Any]] | pl.DataFrame: ...
+async def players_multi_season(
+    seasons: list[int], *, as_frame: bool = False
+) -> list[dict[str, Any]] | pl.DataFrame:
+    """Fetch players for multiple seasons concurrently; log per-season failures.
+
+    Results keep the order of `seasons`; a failed season contributes nothing.
+
+    With `as_frame=True` the result is a Polars DataFrame with the same fields as columns.
+    """
+    rows = await _players_multi_season_rows(seasons)
+    return _to_frame(rows, _PLAYERS_SCHEMA) if as_frame else rows
+
+
+@overload
+async def standings(year: int, *, as_frame: Literal[False] = False) -> list[dict[str, Any]]: ...
+@overload
+async def standings(year: int, *, as_frame: Literal[True]) -> pl.DataFrame: ...
+@overload
+async def standings(year: int, *, as_frame: bool) -> list[dict[str, Any]] | pl.DataFrame: ...
+async def standings(year: int, *, as_frame: bool = False) -> list[dict[str, Any]] | pl.DataFrame:
+    """MLB division standings: list of {division, teams: [{name, w, l, gb, pct}]}.
+
+    Raises ValueError if the API has no standings records for the year.
+
+    With `as_frame=True` the result is a flat Polars DataFrame, one row per team:
+    `division`, `name`, `w`, `l`, `gb` (float, 0.0 for a division leader) and `pct` (float).
+    """
+    rows = await _standings_rows(year)
+    return _standings_frame(rows) if as_frame else rows
