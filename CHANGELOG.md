@@ -64,6 +64,12 @@ versions may break.
 
 ### Changed
 
+- **Savant, MLB Stats API and Chadwick register requests use HTTP/2.** The
+  shared httpx client never had `http2=True`, so every request went over
+  HTTP/1.1 and concurrent Statcast chunks each opened their own connection.
+  They now multiplex over one connection per host. `httpx[http2]` (which adds
+  `h2`) replaces plain `httpx` in the dependencies. FanGraphs, through
+  curl_cffi, already used HTTP/2.
 - **Retries back off with jitter and honor `Retry-After`.** Savant and MLB
   Stats API retries used a fixed schedule, so throttled concurrent chunks
   retried in lockstep. Backoff is now randomized between 0.5x and 1.5x, and a

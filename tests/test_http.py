@@ -237,3 +237,25 @@ async def test_mlb_get_retries_429(sleeps: list[float]) -> None:
     assert await http.mlb_get("/teams") == {"teams": []}
     assert route.call_count == 2
     assert sleeps == [0.5]
+
+
+async def test_shared_client_enables_http2(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+
+    # httpx raises at construction if http2=True without h2, so the extra
+    # must actually be installed, not just requested.
+    assert importlib.util.find_spec("h2") is not None
+    seen: dict[str, object] = {}
+    real = httpx.AsyncClient
+
+    def _spy(**kwargs: object) -> httpx.AsyncClient:
+        seen.update(kwargs)
+        return real(**kwargs)  # ty: ignore[invalid-argument-type]
+
+    await http.close_client()
+    monkeypatch.setattr(http.httpx, "AsyncClient", _spy)
+    try:
+        await http.get_client()
+        assert seen.get("http2") is True
+    finally:
+        await http.close_client()
